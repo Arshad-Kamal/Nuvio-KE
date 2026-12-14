@@ -610,16 +610,10 @@
     <string name="playback_show_loading_status">ஏற்ற நிலையை காட்டு</string>
     <string name="playback_show_loading_status_sub">பிளேயர் தொடங்கும் போது படிப்படியான முன்னேற்றத்தை காட்டு.</string>
     <string name="player_sync_line">ஒத்திசை வரி</string>
-    <string name="subtitle_timing_press_sync">உரையாடல் வரி கேட்கும் போது ஒத்திசை அழுத்தவும்.</string>
-    <string name="subtitle_timing_sync_button">ஒத்திசை</string>
     <string name="subtitle_timing_select_addon_first">முதலில் ஒரு ஆடான் சப்டைட்டில் ட்ராக்கைத் தேர்ந்தெடுக்கவும்.</string>
     <string name="subtitle_auto_sync_select_addon_track">தானியங்கி ஒத்திசையை பயன்படுத்த ஒரு ஆடான் சப்டைட்டில் ட்ராக்கைத் தேர்ந்தெடுக்கவும்.</string>
     <string name="subtitle_auto_sync_applied">ஒத்திசை பயன்படுத்தப்பட்டது: %1$s</string>
     <string name="subtitle_timing_loading">சப்டைட்டில் வரிகள் ஏற்றப்படுகிறது…</string>
-    <string name="subtitle_timing_no_lines_found">இந்த நேரத்தைச் சுற்றி சப்டைட்டில் வரிகள் எதுவும் கிடைக்கவில்லை.</string>
-    <string name="subtitle_timing_press_back_cancel">ரத்து செய்ய பின் அழுத்தவும்</string>
-    <string name="subtitle_timing_captured_at">%1$s இல் பதிவு செய்யப்பட்டது</string>
-    <string name="subtitle_timing_capturing">பதிவு செய்யப்படுகிறது…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">நிர்வாணம்</string>

@@ -651,16 +651,10 @@
     <string name="playback_show_loading_status">הצג סטטוס טעינה</string>
     <string name="playback_show_loading_status_sub">הצג התקדמות שלב-אחר-שלב בזמן שהנגן מאתחל.</string>
     <string name="player_sync_line">סנכרן לפי שורה</string>
-    <string name="subtitle_timing_press_sync">לחץ \"סנכרן\" כשהדמות מתחילה לדבר</string>
-    <string name="subtitle_timing_sync_button">סנכרן</string>
     <string name="subtitle_timing_select_addon_first">קודם בחר רצועת כתוביות מתוסף (לא כתוביות מובנות).</string>
     <string name="subtitle_auto_sync_select_addon_track">בחר רצועת כתוביות מתוסף כדי להשתמש בסנכרון אוטומטי.</string>
     <string name="subtitle_auto_sync_applied">הסנכרון הוחל: %1$s</string>
     <string name="subtitle_timing_loading">טוען שורות כתוביות…</string>
-    <string name="subtitle_timing_no_lines_found">לא נמצאו שורות כתוביות סביב רגע זה.</string>
-    <string name="subtitle_timing_press_back_cancel">בחר את השורה ששמעת כשלחצת על \"סנכרן\". לביטול, לחץ חזרה.</string>
-    <string name="subtitle_timing_captured_at">נלכד ב-%1$s</string>
-    <string name="subtitle_timing_capturing">לוכד…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">עירום</string>

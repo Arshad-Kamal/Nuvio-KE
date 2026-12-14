@@ -671,16 +671,10 @@
     <string name="playback_show_loading_status">显示加载状态</string>
     <string name="playback_show_loading_status_sub">在播放器初始化时显示逐步进度。</string>
     <string name="player_sync_line">同步对白</string>
-    <string name="subtitle_timing_press_sync">听到对白时按下「同步」。</string>
-    <string name="subtitle_timing_sync_button">同步</string>
     <string name="subtitle_timing_select_addon_first">请先选择一个扩展字幕轨道。</string>
     <string name="subtitle_auto_sync_select_addon_track">选择扩展字幕轨道以使用自动同步。</string>
     <string name="subtitle_auto_sync_applied">已应用同步：%1$s</string>
     <string name="subtitle_timing_loading">正在加载字幕行…</string>
-    <string name="subtitle_timing_no_lines_found">在此时间点附近找不到字幕行。</string>
-    <string name="subtitle_timing_press_back_cancel">按返回键取消</string>
-    <string name="subtitle_timing_captured_at">于 %1$s 捕获</string>
-    <string name="subtitle_timing_capturing">正在捕获…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">裸露</string>

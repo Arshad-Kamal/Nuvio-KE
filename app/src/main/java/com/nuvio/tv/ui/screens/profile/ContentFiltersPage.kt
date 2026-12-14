@@ -66,6 +66,7 @@ import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.contentfilter.OwnTagSearchResult
 import com.nuvio.tv.domain.contentfilter.ContentFilterSettings
+import com.nuvio.tv.domain.contentfilter.HiddenTitle
 import com.nuvio.tv.ui.components.AvatarArt
 import com.nuvio.tv.ui.components.ProfileAvatarCircle
 import com.nuvio.tv.ui.theme.NuvioPrimitives
@@ -125,13 +126,14 @@ internal const val PACK_PANE_TAG = "content_filters_pack_pane"
 
 /** The list's own rows' keys beside the pack ids (own pack ids start with `own:`, built-in ids come from the pack file). */
 private const val MY_WORDS_KEY = ContentFilterSettings.MY_WORDS_ID
+private const val HIDDEN_KEY = ContentFilterSettings.HIDDEN_TITLES_ID
 private const val CREATE_KEY = "create_pack"
 private const val PREVIEW_KEY = "preview_of"
 
 /**
  * The Content filters page (Spec 117 P9, M1 stages 2-4; full screen over the profile editor): the
  * profile's avatar, [crumbs] (plus the focused row's name for My words, an own pack or Create a
- * pack) and how many packs are on. The list on the left: My words, the profile's own packs, Create a
+ * pack) and how many packs are on. The list on the left: My words, Hidden titles, the profile's own packs, Create a
  * pack, then the built-in packs A to Z ([listed]). OK flips a pack's switch ([onTogglePack]); on My
  * words or Create a pack it moves into the pane. The pane on the right shows the focused row:
  * My words and own packs edit through [onEdit] (own-pack tags searched with [tagSearch], null with no
@@ -139,8 +141,10 @@ private const val PREVIEW_KEY = "preview_of"
  * built-in pack shows everything it hides, in full (P10) with its Never hidden titles (Spec 122 V5).
  * With [preview] (the primary's page only), "Preview filters of" leads the list (Spec 122 D3,
  * sandbox spec-122-filter-preview stage 1): OK moves into its pane, where OK on a choice writes it
- * at once, outside the editor's Save. Left or Back from the pane returns to its row; Back on the list calls [onDismiss]; the editor's
- * Save writes.
+ * at once, outside the editor's Save. Hidden titles (Spec 167 C, M1 stages c-list, c-empty) follow My
+ * words: [hiddenTitles] as stored now, OK on one hands it to [onUnhide] (written at once; null while
+ * the profile is not saved). Left or Back from the pane returns to its row; Back on the list calls
+ * [onDismiss]; the editor's Save writes.
  */
 @Composable
 internal fun ContentFiltersPage(
@@ -155,7 +159,9 @@ internal fun ContentFiltersPage(
     onCreatePack: (String) -> String?,
     tagSearch: (suspend (String) -> OwnTagSearchResult)?,
     onDismiss: () -> Unit,
-    preview: FilterPreviewInputs? = null
+    preview: FilterPreviewInputs? = null,
+    hiddenTitles: List<HiddenTitle> = emptyList(),
+    onUnhide: ((HiddenTitle) -> Unit)? = null
 ) {
     val requesters = remember { HashMap<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
@@ -192,6 +198,7 @@ internal fun ContentFiltersPage(
 
     val extraCrumb = when {
         focusedKey == MY_WORDS_KEY -> stringResource(R.string.content_filters_my_words)
+        focusedKey == HIDDEN_KEY -> stringResource(R.string.content_filters_hidden_titles)
         focusedKey == CREATE_KEY -> stringResource(R.string.content_filters_create_pack)
         else -> focusedOwn?.name
     }
@@ -242,6 +249,21 @@ internal fun ContentFiltersPage(
                     ),
                     focusRequester = requester(MY_WORDS_KEY),
                     onFocused = { onRowFocused(MY_WORDS_KEY) },
+                    onClick = { paneEntry.requestFocus() }
+                )
+                val hiddenCount = hiddenTitles.size
+                ListRow(
+                    title = stringResource(R.string.content_filters_hidden_titles),
+                    subtitle = if (hiddenCount == 0) {
+                        stringResource(R.string.content_filters_hidden_row_empty)
+                    } else {
+                        hiddenTitles.joinToString { it.name }
+                    },
+                    trailing = RowTrailing.Open(
+                        pluralStringResource(R.plurals.content_filters_title_count, hiddenCount, hiddenCount).takeIf { hiddenCount > 0 }
+                    ),
+                    focusRequester = requester(HIDDEN_KEY),
+                    onFocused = { onRowFocused(HIDDEN_KEY) },
                     onClick = { paneEntry.requestFocus() }
                 )
                 ownPacks.forEach { own ->
@@ -308,6 +330,14 @@ internal fun ContentFiltersPage(
                     onFocusChanged = onPaneFocus,
                     onAdd = { input -> onEdit { it.addMyWords(input) } },
                     onRemove = { word -> onEdit { it.removeMyWord(word) } }
+                )
+                focusedKey == HIDDEN_KEY -> HiddenTitlesPane(
+                    profileName = profileName,
+                    titles = hiddenTitles,
+                    backTo = focusedRow,
+                    entryFocus = paneEntry,
+                    onFocusChanged = onPaneFocus,
+                    onUnhide = onUnhide
                 )
                 focusedKey == CREATE_KEY -> CreatePackPane(
                     profileName = profileName,

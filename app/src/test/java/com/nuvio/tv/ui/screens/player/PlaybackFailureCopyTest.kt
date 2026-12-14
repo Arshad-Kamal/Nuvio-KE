@@ -23,6 +23,17 @@ class PlaybackFailureCopyTest {
 
     private fun text(line: List<DetailSpan>) = line.joinToString(" ") { it.text }
 
+    // Spec 163 U3c (D28): a Usenet refusal's approved words are the title, whatever its failure-store cause.
+    @Test
+    fun usenetRefusalIsTheTitleWithPickAnother() {
+        val message = s(R.string.player_usenet_error_disabled)
+        val c = copy(FailureCause.LOGIN, message = message)
+        assertEquals(message, c.title)
+        assertEquals(s(R.string.failure_body_pick_another), c.body)
+        // Any other message keeps the cause's copy.
+        assertEquals(s(R.string.failure_title_login), copy(FailureCause.LOGIN, message = "raw").title)
+    }
+
     @Test
     fun expiredNamesTheDebridServiceFromTheStreamName() {
         val c = copy(FailureCause.LINK_EXPIRED, FailureFacts(streamName = "[RD+] AIOStreams 2160p"))

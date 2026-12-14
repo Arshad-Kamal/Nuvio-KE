@@ -49,6 +49,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.nuvio.tv.R
+import com.nuvio.tv.core.util.firstGraphemeOrNull
 import com.nuvio.tv.domain.model.MetaCastMember
 import com.nuvio.tv.domain.model.MetaCompany
 import com.nuvio.tv.ui.components.marquee.MarqueeCard
@@ -58,6 +59,7 @@ import com.nuvio.tv.ui.components.marquee.MarqueeCardTitle
 import com.nuvio.tv.ui.components.rememberRowFocusRequesterRegistry
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.util.rememberFocusRestorerTarget
 import com.nuvio.tv.ui.util.requestFocusAfterFrames
 
 // Section band rows (Marquee spec §Screens "Detail as decided at the U2 slice", sandbox
@@ -105,18 +107,19 @@ private fun <T> DetailRestoringRow(
         registry.requesterFor(key(items[index])).requestFocusAfterFrames()
     }
 
+    val restorerTarget = rememberFocusRestorerTarget {
+        // W5.1: item requesters resolve only while composed.
+        registry.restorerTarget(
+            visibleIndices = rowState.layoutInfo.visibleItemsInfo.map { it.index },
+            keyAt = { index -> items.getOrNull(index)?.let(key) },
+            preferredIndex = if (restorePending) items.indexOfFirst { key(it) == restoreKey } else 0,
+            fallbackToFirstVisible = false
+        )
+    }
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .focusRestorer(
-                // W5.1: item requesters resolve only while composed.
-                registry.restorerTarget(
-                    visibleIndices = rowState.layoutInfo.visibleItemsInfo.map { it.index },
-                    keyAt = { index -> items.getOrNull(index)?.let(key) },
-                    preferredIndex = if (restorePending) items.indexOfFirst { key(it) == restoreKey } else 0,
-                    fallbackToFirstVisible = false
-                )
-            ),
+            .focusRestorer(restorerTarget),
         state = rowState,
         contentPadding = PaddingValues(horizontal = NuvioTheme.layout.tvSafeHorizontal),
         horizontalArrangement = Arrangement.spacedBy(gap)
@@ -240,7 +243,7 @@ private fun DetailCastItem(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = member.name.firstOrNull()?.uppercase() ?: "?",
+                        text = member.name.firstGraphemeOrNull()?.uppercase() ?: "?",
                         style = NuvioTheme.textStyles.sectionTitle,
                         color = NuvioPrimitives.white
                     )

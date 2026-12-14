@@ -7,7 +7,6 @@ import com.nuvio.tv.data.remote.api.AddonApi
 import com.nuvio.tv.data.remote.api.GitHubFileApi
 import com.nuvio.tv.data.remote.api.GitHubReleaseApi
 import com.nuvio.tv.data.remote.api.IntroDbApi
-import com.nuvio.tv.data.remote.api.ImdbTapframeApi
 import com.nuvio.tv.data.remote.api.ParentalGuideApi
 import com.nuvio.tv.data.remote.api.SeriesGraphApi
 import com.nuvio.tv.data.remote.api.TheIntroDbApi
@@ -41,6 +40,7 @@ import com.nuvio.tv.core.network.dns.AppDns
 import com.nuvio.tv.core.network.NetworkTransportReader
 import com.nuvio.tv.core.network.access.AccessHeaderInterceptor
 import com.nuvio.tv.core.network.tls.AddonTlsTrust
+import com.nuvio.tv.core.player.MemoryBudget
 import com.nuvio.tv.core.posters.RATING_POSTERS_GUARD
 import com.nuvio.tv.core.posters.RatingPosterHostGate
 import java.io.File
@@ -239,6 +239,30 @@ internal class JsonNestingDepthCounter(
         return true
     }
 
+    private val cursor = Buffer.UnsafeCursor()
+
+    /**
+     * Feeds [byteCount] bytes of [buffer] from [offset] through [accept], walking the
+     * buffer's own segments in place (Spec 181 S1, P4): no copy, no per-byte buffer call.
+     */
+    fun accept(buffer: Buffer, offset: Long, byteCount: Long): Boolean {
+        if (byteCount <= 0L) return true
+        buffer.readUnsafe(cursor).use { c ->
+            var remaining = byteCount
+            var available = c.seek(offset)
+            while (remaining > 0L && available > 0) {
+                val data = c.data!!
+                val end = c.start + minOf(available.toLong(), remaining).toInt()
+                for (i in c.start until end) {
+                    if (!accept(data[i])) return false
+                }
+                remaining -= end - c.start
+                if (remaining > 0L) available = c.next()
+            }
+        }
+        return true
+    }
+
     private fun countValue(): Boolean {
         if (++values <= maxValues) return true
         tooManyValues = true
@@ -332,18 +356,12 @@ internal fun untrustedResponseGuardInterceptor(
                 runCatching { body.close() }
                 throw IOException("Response body exceeds ${cap / 1_000_000}MB cap from untrusted host")
             }
-            if (depthCounter != null) {
-                val newBytes = Buffer()
-                sink.copyTo(newBytes, sink.size - n, n)
-                while (!newBytes.exhausted()) {
-                    if (!depthCounter.accept(newBytes.readByte())) {
-                        runCatching { body.close() }
-                        if (depthCounter.tooManyValues) {
-                            throw IOException("Rejected JSON from untrusted host: more than ${depthCounter.maxValues} values")
-                        }
-                        throw IOException("Rejected JSON from untrusted host: nests deeper than $maxDepth levels or is not UTF-8")
-                    }
+            if (depthCounter != null && !depthCounter.accept(sink, sink.size - n, n)) {
+                runCatching { body.close() }
+                if (depthCounter.tooManyValues) {
+                    throw IOException("Rejected JSON from untrusted host: more than ${depthCounter.maxValues} values")
                 }
+                throw IOException("Rejected JSON from untrusted host: nests deeper than $maxDepth levels or is not UTF-8")
             }
             return n
         }
@@ -466,9 +484,19 @@ object NetworkModule {
         addonTls: AddonTlsTrust,
         hostGuard: AddonHostGuard
     ): OkHttpClient {
+        // Spec 187 (12/F34): OkHttp's default maxRequestsPerHost (5) queues the 6th+ concurrent
+        // stream fetch on one host while its 25 s withFetchSlot deadline is already ticking.
+        // Leave room for two overlapping search batches on one host (a prefetch still running
+        // plus a new search, or one search plus other addon traffic).
+        val apiDispatcher = Dispatcher().apply {
+            val perHost = 2 * MemoryBudget.streamFetchConcurrency
+            maxRequestsPerHost = perHost
+            maxRequests = maxOf(maxRequests, perHost)
+        }
         // Spec 68 X7: validated TLS; a self-signed self-hosted addon works once the user trusts
         // its certificate (per-host pin). Fixed commercial endpoints use @Validated (F20).
         return OkHttpClient.Builder()
+            .dispatcher(apiDispatcher)
             .dns(AppDns)
             .sslSocketFactory(addonTls.sslSocketFactory, addonTls.trustManager)
             .hostnameVerifier(addonTls.hostnameVerifier)
@@ -676,17 +704,6 @@ object NetworkModule {
     @Singleton
     fun provideSeriesGraphApi(@Named("seriesGraph") retrofit: Retrofit): SeriesGraphApi =
         retrofit.create(SeriesGraphApi::class.java)
-
-    @Provides
-    @Singleton
-    @Named("imdbTapframe")
-    fun provideImdbTapframeRetrofit(@Validated okHttpClient: OkHttpClient, wireConverterFactory: Converter.Factory): Retrofit =
-        retrofit(baseUrlOr(BuildConfig.IMDB_TAPFRAME_API_BASE_URL, "http://localhost/"), okHttpClient, wireConverterFactory)
-
-    @Provides
-    @Singleton
-    fun provideImdbTapframeApi(@Named("imdbTapframe") retrofit: Retrofit): ImdbTapframeApi =
-        retrofit.create(ImdbTapframeApi::class.java)
 
     // --- GitHub Releases (update check, Spec 52 P6; a fixed commercial endpoint, like TMDB) ---
 

@@ -700,16 +700,10 @@
     <string name="playback_show_loading_status">Exibir status de carregamento</string>
     <string name="playback_show_loading_status_sub">Mostrar progresso passo a passo ao iniciar o player</string>
     <string name="player_sync_line">Sincronizar legenda com a fala</string>
-    <string name="subtitle_timing_press_sync">Pressione Sincronizar ao ouvir a fala.</string>
-    <string name="subtitle_timing_sync_button">Sincronizar</string>
     <string name="subtitle_timing_select_addon_first">Selecione uma legenda de Addon primeiro.</string>
     <string name="subtitle_auto_sync_select_addon_track">Selecione uma legenda de Addon para usar o Sincronismo Automático.</string>
     <string name="subtitle_auto_sync_applied">Sincronia aplicada: %1$s</string>
     <string name="subtitle_timing_loading">Carregando falas da legenda…</string>
-    <string name="subtitle_timing_no_lines_found">Nenhuma fala encontrada neste momento.</string>
-    <string name="subtitle_timing_press_back_cancel">Pressione Voltar para cancelar</string>
-    <string name="subtitle_timing_captured_at">Capturado em %1$s</string>
-    <string name="subtitle_timing_capturing">Capturando…</string>
     
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nudez</string>

@@ -224,6 +224,9 @@ internal fun resolveLanguageNameAlias(tokenized: String): String? {
         ?.let { LANGUAGE_NAME_ALIASES[it] }
 }
 
+/** Runs of whitespace, compiled once (A8 N3-8, NM d1b9ba4ce): the subtitle menu resolves names per row. */
+internal val WHITESPACE_RUN = Regex("\\s+")
+
 fun languageCodeToName(code: String): String {
     val lowerCode = code.lowercase()
     if (lowerCode == "none") return "None"
@@ -236,7 +239,7 @@ fun languageCodeToName(code: String): String {
         .replace('-', ' ')
         .replace('.', ' ')
         .replace('/', ' ')
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_RUN, " ")
         .trim()
     val bcp47 = LANGUAGE_OVERRIDES[lowerCode]
         ?: LANGUAGE_OVERRIDES[lowerCode.replace('_', '-')]

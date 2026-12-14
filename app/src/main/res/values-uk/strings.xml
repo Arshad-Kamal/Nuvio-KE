@@ -660,16 +660,10 @@
     <string name="playback_show_loading_status">Показувати статус завантаження</string>
     <string name="playback_show_loading_status_sub">Відображати покроковий прогрес під час ініціалізації плеєра.</string>
     <string name="player_sync_line">Рядок синхронізації</string>
-    <string name="subtitle_timing_press_sync">Натисніть Синхронізація, коли почуєте репліку.</string>
-    <string name="subtitle_timing_sync_button">Синхронізація</string>
     <string name="subtitle_timing_select_addon_first">Спочатку оберіть субтитри адона.</string>
     <string name="subtitle_auto_sync_select_addon_track">Оберіть доріжку субтитрів адона для автосинхронізації.</string>
     <string name="subtitle_auto_sync_applied">Синхронізацію застосовано: %1$s</string>
     <string name="subtitle_timing_loading">Завантаження рядків субтитрів…</string>
-    <string name="subtitle_timing_no_lines_found">Рядки субтитрів не знайдено в цьому моменті.</string>
-    <string name="subtitle_timing_press_back_cancel">Натисніть Назад для скасування</string>
-    <string name="subtitle_timing_captured_at">Захоплено о %1$s</string>
-    <string name="subtitle_timing_capturing">Захоплення…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Відвертість</string>

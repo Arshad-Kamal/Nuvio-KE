@@ -672,16 +672,10 @@
     <string name="playback_show_loading_status">Zobrazit stav načítání</string>
     <string name="playback_show_loading_status_sub">Zobrazit postup krok za krokem během inicializace přehrávače.</string>
     <string name="player_sync_line">Synchronizační linie</string>
-    <string name="subtitle_timing_press_sync">Stiskněte Sync, když uslyšíte linii dialogu.</string>
-    <string name="subtitle_timing_sync_button">Sync</string>
     <string name="subtitle_timing_select_addon_first">Nejprve vyberte stopu titulků z doplňku.</string>
     <string name="subtitle_auto_sync_select_addon_track">Vyberte stopu titulků z doplňku pro použití Auto Sync.</string>
     <string name="subtitle_auto_sync_applied">Synchronizace aplikována: %1$s</string>
     <string name="subtitle_timing_loading">Načítání řádků titulků…</string>
-    <string name="subtitle_timing_no_lines_found">Kolem tohoto okamžiku nebyly nalezeny žádné řádky titulků.</string>
-    <string name="subtitle_timing_press_back_cancel">Stiskněte Zpět pro zrušení</string>
-    <string name="subtitle_timing_captured_at">Zachyceno v %1$s</string>
-    <string name="subtitle_timing_capturing">Zachytávání…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nahota</string>

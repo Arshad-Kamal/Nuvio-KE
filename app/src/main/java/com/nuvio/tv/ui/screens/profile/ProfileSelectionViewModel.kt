@@ -173,6 +173,15 @@ class ProfileSelectionViewModel @Inject constructor(
         viewModelScope.launch { onResult(contentFilterStore.setPreview(profileId)) }
     }
 
+    /**
+     * Spec 167 C, the editor's Hidden titles: shows again on [profileId] every hidden title sharing a key
+     * with [keys], written at once ([ProfileContentFilterStore.unhideTitle]). The pane drops the chip at
+     * once; a failed write leaves the title stored, listed again the next time the pane opens.
+     */
+    fun unhideTitle(profileId: Int, keys: Collection<String>) {
+        viewModelScope.launch { contentFilterStore.unhideTitle(profileId, keys) }
+    }
+
     /** Removes My photo [id] (hold panel, D5); [onResult] false when the file could not be deleted. */
     fun removePhoto(id: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch { onResult(myPhotosStore.remove(id)) }

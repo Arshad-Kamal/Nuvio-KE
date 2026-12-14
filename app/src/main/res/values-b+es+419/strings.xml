@@ -700,16 +700,10 @@
     <string name="playback_show_loading_status">Mostrar estado de carga</string>
     <string name="playback_show_loading_status_sub">Muestra el progreso paso a paso mientras se inicializa el reproductor.</string>
     <string name="player_sync_line">Sincronizar línea</string>
-    <string name="subtitle_timing_press_sync">Presiona Sincronizar cuando escuches una línea de diálogo.</string>
-    <string name="subtitle_timing_sync_button">Sincronizar</string>
     <string name="subtitle_timing_select_addon_first">Primero selecciona una pista de subtítulos del addon.</string>
     <string name="subtitle_auto_sync_select_addon_track">Selecciona una pista de subtítulos del addon para usar Sincronización automática.</string>
     <string name="subtitle_auto_sync_applied">Sincronización aplicada: %1$s</string>
     <string name="subtitle_timing_loading">Cargando líneas de subtítulos…</string>
-    <string name="subtitle_timing_no_lines_found">No se encontraron líneas de subtítulos alrededor de este momento.</string>
-    <string name="subtitle_timing_press_back_cancel">Presiona Atrás para cancelar</string>
-    <string name="subtitle_timing_captured_at">Capturado en %1$s</string>
-    <string name="subtitle_timing_capturing">Capturando…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Desnudez</string>

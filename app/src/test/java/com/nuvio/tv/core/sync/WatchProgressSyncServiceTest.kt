@@ -9,6 +9,7 @@ import com.nuvio.tv.domain.model.WatchProgress
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.result.PostgrestResult
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,8 @@ import org.junit.Test
 class WatchProgressSyncServiceTest {
     private val activeProfileId = MutableStateFlow(1)
     private val stores = mutableMapOf<Pair<Int, String>, TestPreferencesDataStore>()
+    @Volatile private var liveSession = true
+    private val postgrest = mockk<Postgrest>()
 
     private val preferences: WatchProgressPreferences
     private val service: WatchProgressSyncService
@@ -41,19 +44,36 @@ class WatchProgressSyncServiceTest {
         every { profileManager.activeProfileId } returns activeProfileId
         preferences = WatchProgressPreferences(factory, profileManager)
 
-        val postgrest = mockk<Postgrest>()
         coEvery { postgrest.rpc(any<String>(), any<JsonObject>(), any()) } returns
             mockk<PostgrestResult>(relaxed = true)
         val identity = mockk<SyncClientIdentity>()
         every { identity.currentClientId() } returns "nuvio-tv-test-client-id"
         service = WatchProgressSyncService(
-            authManager = mockk<AuthManager>(relaxed = true),
+            authManager = mockk<AuthManager>(relaxed = true).also {
+                every { it.hasLiveSession() } answers { liveSession }
+            },
             postgrest = postgrest,
             watchProgressPreferences = preferences,
             profileManager = profileManager,
             syncClientIdentity = identity,
             pushHealth = SyncPushHealth()
         )
+    }
+
+    @Test
+    fun `without a live session push and pulls send nothing and leave local progress alone`() = runTest {
+        val entry = progress("tt1", lastWatched = 500L)
+        preferences.saveProgress(entry, profileId = 1)
+        liveSession = false
+
+        assertTrue(service.pushToRemote(profileId = 1).isFailure)
+        assertTrue(service.pushSingleToRemote("tt1", entry, profileId = 1).isFailure)
+        assertTrue(service.syncSnapshotFromRemote(profileId = 1).isFailure)
+        assertTrue(service.syncDeltaFromRemote(profileId = 1).isFailure)
+
+        coVerify(exactly = 0) { postgrest.rpc(any<String>(), any<JsonObject>(), any()) }
+        assertEquals(0L, preferences.getLastSuccessfulPushMs(profileId = 1))
+        assertEquals(listOf("tt1"), preferences.getAllRawEntries(profileId = 1).values.map { it.contentId })
     }
 
     @Test

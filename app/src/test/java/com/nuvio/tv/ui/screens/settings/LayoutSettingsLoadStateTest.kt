@@ -3,6 +3,7 @@ package com.nuvio.tv.ui.screens.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import com.nuvio.tv.MainDispatcherRule
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.streams.StreamBadgeSettings
@@ -30,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -51,7 +53,8 @@ class LayoutSettingsLoadStateTest {
 
     private fun viewModel(
         silentFeature: String? = null,
-        badgeSettings: Flow<StreamBadgeSettings> = flowOf(StreamBadgeSettings())
+        badgeSettings: Flow<StreamBadgeSettings> = flowOf(StreamBadgeSettings()),
+        layoutStore: TestPreferencesDataStore = TestPreferencesDataStore()
     ): LayoutSettingsViewModel {
         // The stores' stateIn flows call the factory from Dispatchers.IO.
         val stores = ConcurrentHashMap<String, DataStore<Preferences>>()
@@ -59,7 +62,11 @@ class LayoutSettingsLoadStateTest {
         every { factory.get(any(), any()) } answers {
             val feature = secondArg<String>()
             stores.computeIfAbsent("${firstArg<Int>()}/$feature") {
-                if (feature == silentFeature) SilentStore else TestPreferencesDataStore()
+                when {
+                    feature == silentFeature -> SilentStore
+                    feature == "layout_settings" -> layoutStore
+                    else -> TestPreferencesDataStore()
+                }
             }
         }
         val profileManager = mockk<ProfileManager>(relaxed = true)
@@ -109,6 +116,27 @@ class LayoutSettingsLoadStateTest {
         advanceUntilIdle()
         assertEquals(TrailerAutoplayMode.CARD, vm.uiState.value.trailerAutoplayMode)
         assertEquals(7, vm.uiState.value.trailerCardPreviewDelaySeconds)
+    }
+
+    @Test
+    fun `the calendar switch is on by default and reaches the store and comes back`() = runTest(mainDispatcherRule.dispatcher) {
+        val layoutStore = TestPreferencesDataStore()
+        val vm = viewModel(layoutStore = layoutStore)
+        val key = booleanPreferencesKey("calendar_enabled")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.calendarEnabled)
+        // Default-on is a read-time default: an untouched store holds no value for the key.
+        assertNull(layoutStore.value[key])
+
+        vm.onEvent(LayoutSettingsEvent.SetCalendarEnabled(false))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.calendarEnabled)
+        assertEquals(false, layoutStore.value[key])
+
+        vm.onEvent(LayoutSettingsEvent.SetCalendarEnabled(true))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.calendarEnabled)
+        assertEquals(true, layoutStore.value[key])
     }
 
     @Test

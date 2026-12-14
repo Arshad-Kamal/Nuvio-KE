@@ -662,16 +662,10 @@
     <string name="playback_show_loading_status">Shfaq statusin e ngarkimit</string>
     <string name="playback_show_loading_status_sub">Shfaq progresin hap pas hapi ndërsa luajtësi po inicializohet.</string>
     <string name="player_sync_line">Rreshti i sinkronizimit</string>
-    <string name="subtitle_timing_press_sync">Shtyp Sinkronizo kur dëgjon një rresht dialogu.</string>
-    <string name="subtitle_timing_sync_button">Sinkronizo</string>
     <string name="subtitle_timing_select_addon_first">Zgjidh fillimisht një pistë titrash nga shtesa.</string>
     <string name="subtitle_auto_sync_select_addon_track">Zgjidh një pistë titrash nga shtesa për të përdorur Sinkronizimin automatik.</string>
     <string name="subtitle_auto_sync_applied">Sinkronizimi u aplikua: %1$s</string>
     <string name="subtitle_timing_loading">Duke ngarkuar rreshtat e titrave…</string>
-    <string name="subtitle_timing_no_lines_found">Nuk u gjetën rreshta titrash rreth këtij momenti.</string>
-    <string name="subtitle_timing_press_back_cancel">Shtyp Kthehu për të anuluar</string>
-    <string name="subtitle_timing_captured_at">U kap në %1$s</string>
-    <string name="subtitle_timing_capturing">Duke kapur…</string>
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Lakuriqësi</string>
     <string name="parental_violence">Dhunë</string>

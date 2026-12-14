@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
@@ -74,10 +75,25 @@ class AddonManifestPlaceholderTest {
         val addon = addons.single()
         assertEquals(addonUrl, addon.baseUrl)
         assertTrue(addon.enabled)
-        // placeholderAddon derives a name from the URL's last path segment, which is
+        // placeholderAddon derives a name from the URL's host only, which is
         // what the addon manager renders until a real manifest arrives.
         assertEquals("addon.example", addon.displayName)
         assertEquals(null, addon.logo)
+    }
+
+    @Test
+    fun `unreachable configured addon placeholder uses host only and hides config path`() = runBlocking {
+        val configuredUrl = "https://torrentio.strem.fun/providers=yts%7Crealdebrid=SECRET_TOKEN/manifest.json"
+        val harness = newRepository(urls = listOf(configuredUrl))
+
+        val addon = withTimeout(5_000) {
+            harness.repository.getInstalledAddons().first { it.isNotEmpty() }
+        }.single()
+
+        assertEquals("torrentio.strem.fun", addon.name)
+        assertEquals("torrentio.strem.fun", addon.displayName)
+        assertFalse(addon.name.contains("SECRET_TOKEN"))
+        assertFalse(addon.displayName.contains("SECRET_TOKEN"))
     }
 
     @Test

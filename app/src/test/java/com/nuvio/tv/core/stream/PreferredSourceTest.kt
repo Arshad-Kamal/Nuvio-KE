@@ -152,6 +152,7 @@ class PreferredSourceTest {
         preferredBingeGroup = bingeGroup,
         failures = failures,
         hiddenKeys = hiddenKeys,
+        p2pEnabled = true,
         identity = identity,
         continuation = continuation,
         preferred = preferred

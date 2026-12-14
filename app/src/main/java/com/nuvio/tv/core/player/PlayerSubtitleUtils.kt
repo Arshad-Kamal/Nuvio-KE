@@ -277,7 +277,20 @@ internal object PlayerSubtitleUtils {
         } else {
             validTexts.distinct().joinToString("\n")
         }
-        return listOf(cues[0].buildUpon().setText(mergedText).build())
+        // A8 N2-5 (NM 1768224fb): cues at different horizontal places take the centred one (or centre the
+        // block), so an {\an1}/{\an3} side cue shown with the dialogue does not drag it sideways.
+        val first = cues[0]
+        val sharesPosition = cues.all { it.position == first.position && it.positionAnchor == first.positionAnchor }
+        val base = when {
+            sharesPosition -> first
+            else -> cues.firstOrNull { it.position == Cue.DIMEN_UNSET }
+                ?: first.buildUpon()
+                    .setPosition(Cue.DIMEN_UNSET)
+                    .setPositionAnchor(Cue.TYPE_UNSET)
+                    .setTextAlignment(null)
+                    .build()
+        }
+        return listOf(base.buildUpon().setText(mergedText).build())
     }
 
     /**

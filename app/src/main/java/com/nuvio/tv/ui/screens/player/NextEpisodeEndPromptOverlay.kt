@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -120,9 +121,13 @@ fun NextEpisodeEndPromptOverlay(
     }
 }
 
-/** The next episode (not focusable): still + E-chip, "Next Episode", title, S/E (other types: title only). */
+/** The episode row (not focusable): still + E-chip, eyebrow label, title, S/E (other types: title only). */
 @Composable
-private fun NextEpisodeRow(nextEpisode: NextEpisodeInfo, modifier: Modifier = Modifier) {
+internal fun NextEpisodeRow(
+    nextEpisode: NextEpisodeInfo,
+    modifier: Modifier = Modifier,
+    @StringRes labelRes: Int = R.string.next_episode_label
+) {
     val marquee = NuvioTheme.marquee
     val tokens = marquee.playerPanel
     val styles = NuvioTheme.textStyles
@@ -149,7 +154,7 @@ private fun NextEpisodeRow(nextEpisode: NextEpisodeInfo, modifier: Modifier = Mo
             verticalArrangement = Arrangement.spacedBy(tokens.episodeTextGap)
         ) {
             Text(
-                text = stringResource(R.string.next_episode_label).uppercase(),
+                text = stringResource(labelRes).uppercase(),
                 style = styles.lastPlayed,
                 color = marquee.onImage3,
                 maxLines = 1

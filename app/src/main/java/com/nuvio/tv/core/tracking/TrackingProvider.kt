@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.map
  */
 enum class TrackingProviderId(val storageId: String) {
     MDBLIST("mdblist"),
-    SIMKL("simkl");
+    SIMKL("simkl"),
+    WETRAKR("wetrakr");
 
     companion object {
         fun fromStorage(value: String?): TrackingProviderId? {

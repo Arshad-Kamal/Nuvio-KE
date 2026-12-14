@@ -170,6 +170,13 @@ internal class ParallelRangeDataSource(
         // zero-progress reads, then fail the chunk instead of spinning forever.
         private const val MAX_CONSECUTIVE_ZERO_READS = 3
 
+        // A8 Y1-2 (ysosrs 64f9908df): a piece the session would not schedule is asked for again this
+        // many times before the read fails.
+        private const val MAX_MISSING_PIECE_RETRIES = 3
+
+        /** End of input is only reported when nothing is left (or the length is unknown). */
+        internal fun reportsEndOfInput(bytesRemaining: Long): Boolean = bytesRemaining <= 0L
+
         // nt-tier2: HTTP 429/503 is server-side rate-limiting, not a stalled
         // socket. Back off before retrying (immediate retry just re-hits the
         // limit). nt6(0.8.5): the response is now shaped like congestion
@@ -974,6 +981,7 @@ internal class ParallelRangeDataSource(
     // demonstrated sequential consumption, so side-cursor opens (tiny reads,
     // then reopen) never trigger the connections+1 chunk prefetch fan-out.
     private var bytesServedThisOpen: Long = 0L
+    private var missingPieceRetries = 0
     private var inFlightServeLogged: Boolean = false
     // nt7 memory-tiered chunk cap: the prefetch depth plus MemoryBudget.sessionChunkHeadroom
     // chunks of LRU headroom (2 on the low-RAM tier, 4 above).
@@ -1323,9 +1331,11 @@ internal class ParallelRangeDataSource(
 
         // Load the chunk for the current position
         if (currentChunkIndex != chunkIndex || currentChunk == null) {
-            val activeSession = session ?: return C.RESULT_END_OF_INPUT
+            val activeSession = session ?: return endedEarly("no session")
             ensureChunkScheduled(chunkIndex)
-            val future = activeSession.futures[chunkIndex] ?: return C.RESULT_END_OF_INPUT
+            val future = activeSession.futures[chunkIndex]
+                ?: return retryMissingPiece(chunkIndex) { read(buffer, offset, length) }
+            missingPieceRetries = 0
             activeSession.noteRead(chunkIndex)
             // nt7 (progressive reads): the 27 Jul capture shows read()
             // blocked 525/648 ms on chunk 0's LAST byte while the ~2.5 MB
@@ -1369,7 +1379,7 @@ internal class ParallelRangeDataSource(
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("Interrupted waiting for chunk $chunkIndex")
             } catch (e: Exception) {
-                if (closed.get()) return C.RESULT_END_OF_INPUT
+                if (closed.get()) return endedEarly("closed")
                 // nt7: a failed download is not retryable by waiting — drop
                 // the future so the next attempt schedules a fresh one.
                 // P-F1: cancel before dropping — an orphaned in-flight
@@ -1390,25 +1400,17 @@ internal class ParallelRangeDataSource(
             scheduleChunks()
         }
 
-        val chunk = currentChunk ?: return C.RESULT_END_OF_INPUT
+        val chunk = currentChunk ?: return endedEarly("no chunk")
         val available = chunk.size - currentChunkReadOffset
         if (available <= 0) {
             // Current chunk exhausted, move to next
-            if (chunk === bootstrapChunk) {
+            val wasBootstrap = chunk === bootstrapChunk
+            if (wasBootstrap) {
                 bootstrapChunk = null
                 bootstrapStartPosition = C.TIME_UNSET
             }
-            // A completed zero-size chunk with bytes still remaining would recurse into
-            // itself forever here (same future re-adopted, position unchanged) — retire it
-            // with the P-F1 cancel-and-release pattern and fail the read instead.
-            if (chunk.size == 0 && bytesRemaining > 0L) {
-                currentChunk = null
-                session?.let { s ->
-                    s.futures[chunkIndex]?.let { stale -> retireFuture(s, chunkIndex, stale, maxPoolSize) }
-                }
-                throw IOException("Empty chunk $chunkIndex")
-            }
             currentChunk = null
+            if (!wasBootstrap && position / chunkSize == currentChunkIndex) return shortChunkEnded(chunkIndex)
             return read(buffer, offset, length)
         }
 
@@ -2231,6 +2233,35 @@ internal class ParallelRangeDataSource(
     }
 
     /**
+     * A8 Y1-2 (ysosrs 64f9908df): with bytes still owed on a file of known length, an early
+     * END_OF_INPUT would end the film mid-play and be stored by the disk cache as the file's length,
+     * so the read fails instead (the loader retries it).
+     */
+    private fun endedEarly(reason: String): Int {
+        if (reportsEndOfInput(bytesRemaining)) return C.RESULT_END_OF_INPUT
+        throw IOException("Range source ended early at $position of $totalFileLength ($reason)")
+    }
+
+    private inline fun retryMissingPiece(chunkIndex: Long, readAgain: () -> Int): Int {
+        if (++missingPieceRetries <= MAX_MISSING_PIECE_RETRIES) return readAgain()
+        missingPieceRetries = 0
+        return endedEarly("chunk $chunkIndex not scheduled")
+    }
+
+    /**
+     * A8 N1-38 (NM 18c256fb6): an exhausted chunk that left [position] inside its own index is short
+     * (an empty or truncated download). Re-adopting it would recurse without progress (StackOverflow),
+     * so the read ends here; with bytes still owed the stale download is retired with the P-F1
+     * cancel-and-release pattern, so a retry fetches it afresh.
+     */
+    private fun shortChunkEnded(chunkIndex: Long): Int {
+        if (!reportsEndOfInput(bytesRemaining)) {
+            session?.let { s -> s.futures[chunkIndex]?.let { stale -> retireFuture(s, chunkIndex, stale, maxPoolSize) } }
+        }
+        return endedEarly("chunk $chunkIndex ran out")
+    }
+
+    /**
      * nt7: detach instance-local read state. Session chunks (and in-flight
      * downloads) are untouched — they belong to the shared session and their
      * buffers are owned by the session's futures. Releasing anything here
@@ -2243,6 +2274,7 @@ internal class ParallelRangeDataSource(
         bootstrapChunk = null
         bootstrapStartPosition = C.TIME_UNSET
         inFlightServeLogged = false
+        missingPieceRetries = 0
     }
 
     override fun close() {
@@ -2346,9 +2378,11 @@ internal class ParallelRangeDataSource(
         }
 
         if (currentChunkIndex != chunkIndex || currentChunk == null) {
-            val activeSession = session ?: return C.RESULT_END_OF_INPUT
+            val activeSession = session ?: return endedEarly("no session")
             ensureChunkScheduled(chunkIndex)
-            val future = activeSession.futures[chunkIndex] ?: return C.RESULT_END_OF_INPUT
+            val future = activeSession.futures[chunkIndex]
+                ?: return retryMissingPiece(chunkIndex) { read(buffer, length) }
+            missingPieceRetries = 0
             activeSession.noteRead(chunkIndex)
             try {
                 // RS_CHUNK_WAIT: read() blocks on the WHOLE chunk future, so
@@ -2379,7 +2413,7 @@ internal class ParallelRangeDataSource(
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("Interrupted waiting for chunk $chunkIndex")
             } catch (e: Exception) {
-                if (closed.get()) return C.RESULT_END_OF_INPUT
+                if (closed.get()) return endedEarly("closed")
                 // P-F1: mirror of the byte[] path — cancel before dropping,
                 // ownership-gated release if the download won the race.
                 retireFuture(activeSession, chunkIndex, future, maxPoolSize)
@@ -2392,22 +2426,17 @@ internal class ParallelRangeDataSource(
             scheduleChunks()
         }
 
-        val chunk = currentChunk ?: return C.RESULT_END_OF_INPUT
+        val chunk = currentChunk ?: return endedEarly("no chunk")
         val available = chunk.size - currentChunkReadOffset
         if (available <= 0) {
-            if (chunk === bootstrapChunk) {
+            val wasBootstrap = chunk === bootstrapChunk
+            if (wasBootstrap) {
                 bootstrapChunk = null
                 bootstrapStartPosition = C.TIME_UNSET
             }
-            // Mirror of the byte[] path: zero-size chunk must not recurse without progress.
-            if (chunk.size == 0 && bytesRemaining > 0L) {
-                currentChunk = null
-                session?.let { s ->
-                    s.futures[chunkIndex]?.let { stale -> retireFuture(s, chunkIndex, stale, maxPoolSize) }
-                }
-                throw IOException("Empty chunk $chunkIndex")
-            }
             currentChunk = null
+            // Mirror of the byte[] path: a short chunk must not recurse without progress.
+            if (!wasBootstrap && position / chunkSize == currentChunkIndex) return shortChunkEnded(chunkIndex)
             return read(buffer, length)
         }
 

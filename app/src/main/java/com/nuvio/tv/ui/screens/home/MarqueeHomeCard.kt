@@ -9,10 +9,13 @@ package com.nuvio.tv.ui.screens.home
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -78,6 +81,7 @@ import com.nuvio.tv.ui.components.marquee.MarqueeCardChip
 import com.nuvio.tv.ui.components.marquee.MarqueeCardProgress
 import com.nuvio.tv.ui.components.marquee.MarqueeCardProgressBar
 import com.nuvio.tv.ui.components.marquee.MarqueeCardTitle
+import com.nuvio.tv.ui.components.marquee.MarqueeChip
 import com.nuvio.tv.ui.components.continueWatchingImageCacheKey
 import com.nuvio.tv.ui.components.continueWatchingImageModel
 import com.nuvio.tv.ui.components.continueWatchingShouldBlur
@@ -108,6 +112,8 @@ private const val DIMMED_CARD_ALPHA = 0.55f
 
 private val CARD_BACKING = NuvioPrimitives.neutral900
 private val CARD_BACKING_PAINTER = ColorPainter(CARD_BACKING)
+// Spec 175 D7: 1 dp inset edge on black .60 chip fill for PREMIERE.
+private val PREMIERE_CHIP_BORDER = BorderStroke(1.dp, NuvioPrimitives.violet300.copy(alpha = 0.50f))
 
 /**
  * Card size on the Marquee row band (Spec 41 D2, u41-addon-card-shapes v2): every card in a
@@ -397,7 +403,9 @@ internal fun MarqueeRowItem(
     val focusKey = when (val payload = item.payload) {
         is ModernPayload.Catalog -> payload.focusKey
         is ModernPayload.CollectionFolder -> payload.focusKey
-        is ModernPayload.ContinueWatching -> item.key
+        // The row key is the show (A8 N1-50); the episode rides here so a card that moves on while focused
+        // reports its selection again (CW stream prefetch).
+        is ModernPayload.ContinueWatching -> "${item.key}|${payload.item.season()}|${payload.item.episode()}"
     }
     LaunchedEffect(focusEventId, isFocused, focusKey) {
         if (focusEventId == 0 || !isFocused) return@LaunchedEffect
@@ -627,7 +635,29 @@ internal fun MarqueeRowItem(
                 item.filterHits.isNotEmpty() -> MarqueeCardBandFoot(item.filterHits, bandProgress)
             }
 
-            item.cornerLabel?.takeIf { it.isNotBlank() }?.let { MarqueeCardChip(it) }
+            val primaryLabel = item.cornerLabel?.takeIf { it.isNotBlank() }
+            val trailingLabel = item.cornerLabelTrailing?.takeIf { it.isNotBlank() }
+            if (primaryLabel != null && trailingLabel != null) {
+                // Spec 175 D7: two chips with 6 dp gap; episode code stays as-built, countdown takes the tone.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    MarqueeChip(text = primaryLabel)
+                    when (item.cornerLabelTone) {
+                        CardChipTone.PREMIERE -> MarqueeChip(
+                            text = trailingLabel,
+                            color = NuvioPrimitives.violetOnTint,
+                            border = PREMIERE_CHIP_BORDER
+                        )
+                        CardChipTone.DEFAULT -> MarqueeChip(text = trailingLabel)
+                    }
+                }
+            } else if (primaryLabel != null) {
+                MarqueeCardChip(primaryLabel)
+            }
 
             if (focusChip != null && isFocused) {
                 MarqueeCardChip(

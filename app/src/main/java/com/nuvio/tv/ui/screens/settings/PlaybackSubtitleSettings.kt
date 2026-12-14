@@ -14,10 +14,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
+import com.nuvio.tv.core.player.OUTLINE_WIDTH_MAX
+import com.nuvio.tv.core.player.OUTLINE_WIDTH_MIN
 import com.nuvio.tv.core.util.languageCodeToName
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
+import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
+import com.nuvio.tv.ui.screens.player.subtitlePresetLabel
 import com.nuvio.tv.ui.components.PlayerPanelRow
 import com.nuvio.tv.ui.screens.player.subtitleEdgeLabel
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -34,11 +38,12 @@ private const val NO_PREFERRED_LANGUAGE = "none"
 
 /**
  * Subtitles chip (stage playback-subs): languages, forced and addon subtitles, Auto sync subtitles
- * (Spec 108 D4, sandbox spec-108-autosync stages 1-2; dims until Addon subtitles is on), then Style (size,
- * offset, bold, font (Spec 132 S4), text and background colour, text edge), then HDR and Dolby Vision (Spec 62 H2,
- * sandbox spec-62-h2-hdr-subtitles stages 1-2: the switch, HDR text colour, HDR brightness, Dim
- * player controls; the three dim until the switch is on); Outline colour, libass and the language
- * filters in the Advanced options group. Outline colour dims unless the edge is Outline.
+ * (Spec 108 D4, sandbox spec-108-autosync stages 1-2; dims until Addon subtitles is on), then Style (preset
+ * (Spec 172 S2), size, offset, bold, font (Spec 132 S4), text and background colour, text edge, outline width
+ * (Spec 172 S4)), then HDR and Dolby Vision (Spec 62 H2, sandbox spec-62-h2-hdr-subtitles stages 1-2: the
+ * switch, HDR text colour, HDR brightness, Dim player controls; the three dim until the switch is on); Outline
+ * colour, libass and the language filters in the Advanced options group. Outline colour and outline width dim
+ * unless the edge is Outline.
  * [onHdrRowFocused] reports focus on the HDR rows, for the preview's HDR look.
  */
 internal fun LazyListScope.subtitleItems(
@@ -50,8 +55,10 @@ internal fun LazyListScope.subtitleItems(
     onSetSize: (Int) -> Unit,
     onSetVerticalOffset: (Int) -> Unit,
     onSetBold: (Boolean) -> Unit,
+    onSetPreset: (SubtitleStylePreset) -> Unit,
     fontsViewModel: SubtitleFontsViewModel,
     onSetEdgeStyle: (SubtitleEdgeStyle) -> Unit,
+    onSetOutlineWidth: (Int) -> Unit,
     onSetHdrStyleEnabled: (Boolean) -> Unit,
     onSetHdrBrightness: (Int) -> Unit,
     onSetHdrDimPlayerControls: (Boolean) -> Unit,
@@ -114,6 +121,16 @@ internal fun LazyListScope.subtitleItems(
     item(key = "subs_style_section") {
         SettingsSectionLabel(text = stringResource(R.string.sub_style_section))
     }
+    item(key = "subs_preset") {
+        // Spec 172 S2: no preset is stored; the row marks the one the style still matches.
+        val presets = SubtitleStylePreset.entries
+        SettingsSegmentRow(
+            title = stringResource(R.string.sub_preset),
+            options = presets.map { subtitlePresetLabel(it) },
+            selectedIndex = presets.indexOf(SubtitleStylePreset.matching(style)),
+            onSelect = { onSetPreset(presets[it]) }
+        )
+    }
     item(key = "subs_size") {
         SettingsStepperRow(
             title = stringResource(R.string.sub_size),
@@ -169,6 +186,23 @@ internal fun LazyListScope.subtitleItems(
             options = edges.map { subtitleEdgeLabel(it) },
             selectedIndex = edges.indexOf(style.edgeStyle).coerceAtLeast(0),
             onSelect = { onSetEdgeStyle(edges[it]) }
+        )
+    }
+    item(key = "subs_outline_width") {
+        // Spec 172 S4 (D6, stage outline): 1-5, default 2 (the look before the row); dims like Outline colour.
+        val reason = playbackRowDimReason(PlaybackRow.OUTLINE_COLOR, settings)
+        // Drawn clamped, as both players draw it (an older build could store up to 6).
+        val width = style.outlineWidth.coerceIn(OUTLINE_WIDTH_MIN, OUTLINE_WIDTH_MAX)
+        SettingsStepperRow(
+            title = stringResource(R.string.sub_outline_width),
+            subtitle = dimmedSubtitle(reason, null),
+            value = width,
+            min = OUTLINE_WIDTH_MIN,
+            max = OUTLINE_WIDTH_MAX,
+            step = 1,
+            valueText = width.toString(),
+            onValueChange = onSetOutlineWidth,
+            enabled = reason == null
         )
     }
     item(key = "subs_hdr_section") {

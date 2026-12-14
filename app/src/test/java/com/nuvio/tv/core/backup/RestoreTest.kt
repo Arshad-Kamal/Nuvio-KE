@@ -1,10 +1,19 @@
 package com.nuvio.tv.core.backup
 
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.byteArrayPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.builtinsources.BuiltInSourceVault
+import com.nuvio.tv.core.builtinsources.FakeVaultCipher
+import com.nuvio.tv.core.builtinsources.NewsServer
+import com.nuvio.tv.core.builtinsources.NewznabIndexer
+import com.nuvio.tv.core.builtinsources.UsenetAccountStore
+import com.nuvio.tv.core.builtinsources.UsenetAccounts
+import com.nuvio.tv.core.builtinsources.UsenetBackupSeal
+import com.nuvio.tv.core.builtinsources.testVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -49,10 +58,15 @@ class RestoreTest {
     private var space = Long.MAX_VALUE
     private val pin = "246810"
 
+    // Spec 163 B1b: the real Usenet seal over a fake Keystore.
+    private val cipher = FakeVaultCipher()
+    private val vault = testVault(filesDir, cipher, Dispatchers.Unconfined)
+    private val usenetSeal = UsenetBackupSeal { vault }
+
     private val tvProfiles = listOf(BackupProfile(1, "Living room", false), BackupProfile(3, "kids", false))
-    private val exporter = BackupExporter(filesDir, { prefs.read(it) }, { tvProfiles }, clock, Dispatchers.Unconfined)
+    private val exporter = BackupExporter(filesDir, { prefs.read(it) }, { tvProfiles }, clock, Dispatchers.Unconfined, deviceSealed = usenetSeal)
     private val copies = PreRestoreCopies(dirs.copies, exporter, vc, clock, Dispatchers.Unconfined)
-    private val stager = RestoreStager(filesDir, prefs, ACCOUNT, copies, vc, clock, Dispatchers.Unconfined, enabled = true) { space }
+    private val stager = RestoreStager(filesDir, prefs, ACCOUNT, copies, vc, clock, Dispatchers.Unconfined, enabled = true, deviceSealed = usenetSeal) { space }
 
     private fun applier(versionCode: Int = vc) = RestoreApplier(filesDir, prefs, ACCOUNT, versionCode, clock)
 
@@ -131,7 +145,7 @@ class RestoreTest {
         BackupEntry.Prefs("tmdb_api_key", values = mapOf("user_key" to str("k"))),
     )
 
-    private fun backup(sealed: Boolean = false, kidsAddons: Boolean = false): ByteArray {
+    private fun backup(sealed: Boolean = false, kidsAddons: Boolean = false, secrets: List<BackupEntry> = this.secrets): ByteArray {
         val h = header(sealed, kidsAddons)
         val box = if (sealed) BackupCodec.sealSecrets(h, secrets, pin, iterations = 1_000) else null
         return ByteArrayOutputStream().also { BackupCodec.write(it, h, BackupBody(entries, box)) }.toByteArray()
@@ -558,7 +572,7 @@ class RestoreTest {
         assertTrue(stage(newer) is RestoreStageResult.Refused)
         space = 0
         assertEquals(RestoreStageResult.NoSpace, stage())
-        val off = RestoreStager(filesDir, prefs, ACCOUNT, copies, vc, clock, Dispatchers.Unconfined, enabled = false)
+        val off = RestoreStager(filesDir, prefs, ACCOUNT, copies, vc, clock, Dispatchers.Unconfined, enabled = false, deviceSealed = usenetSeal)
         assertEquals(RestoreStageResult.Disabled, runBlocking { off.stage(source(backup()), all) })
         assertFalse(dirs.marker.exists() || dirs.staged.exists())
         assertEquals(emptyList<File>(), runBlocking { copies.list() })
@@ -619,6 +633,169 @@ class RestoreTest {
         BackupCodec.openSecrets(h, box, pin, retained = 0)
         val e = runCatching { BackupCodec.openSecrets(h, box, pin, retained = BackupLimits.MEMORY_BUDGET_BYTES - 10) }.exceptionOrNull()
         assertTrue("$e", e is BackupCheckException && e.detail.contains("memory budget"))
+    }
+
+    // --- Spec 163 B1b: Usenet logins ----------------------------------------------------------------
+
+    private val usenet = UsenetAccounts(
+        servers = listOf(NewsServer("news.example.net", 563, username = "kamal.nntp", password = "nn7pPass")),
+        indexers = listOf(NewznabIndexer("Geek", "https://indexer.example.org", apiKey = "nzbKey123456")),
+    )
+    private val usenetSecrets = listOf("kamal.nntp", "nn7pPass", "nzbKey123456", "news.example.net")
+    private val usenetPath = "datastore/usenet_accounts.preferences_pb"
+    private val accountsKey = byteArrayPreferencesKey(UsenetAccountStore.ENTRY_KEY)
+
+    /** Stores [accounts] as UsenetAccountStore does: one blob sealed with this TV's key. */
+    private fun storeUsenet(accounts: UsenetAccounts, path: String = usenetPath) {
+        val blob = runBlocking { vault.write { it.seal(UsenetAccountStore.encode(accounts)) } }
+        dataStore(path, preferencesOf(accountsKey to blob))
+    }
+
+    private fun storedUsenet(path: String = usenetPath): UsenetAccounts? {
+        val blob = runBlocking { PrefsFiles.read(File(filesDir, path)) }?.get(accountsKey) ?: return null
+        return UsenetAccountStore.decode(cipher.decrypt(blob))
+    }
+
+    private fun rawBytes(path: String) = File(filesDir, path).readBytes().toString(Charsets.ISO_8859_1)
+
+    private fun usenetEntry(accounts: UsenetAccounts, profile: Int = 1) = BackupEntry.Prefs(
+        "usenet_accounts", profile,
+        mapOf(UsenetAccountStore.ENTRY_KEY to str(UsenetAccountStore.encode(accounts).toString(Charsets.UTF_8))),
+    )
+
+    private fun exportToFile(pin: String?): File {
+        val file = File(root, "usenet-${pin != null}.nkb")
+        assertTrue(runBlocking { exporter.export(file, pin) } is BackupExportResult.Written)
+        return file
+    }
+
+    @Test
+    fun `Usenet logins leave sealed by the PIN and come back sealed with this TV's key`() {
+        seedTv()
+        storeUsenet(usenet)
+        val file = exportToFile(pin)
+        val read = file.inputStream().use { BackupCodec.read(it, vc) } as BackupReadResult.Ok
+        // Only inside the PIN box: never in the plain part.
+        assertTrue(read.body.entries.none { it.store == "usenet_accounts" })
+        val opened = BackupCodec.openSecrets(read, pin)
+        assertEquals(usenetEntry(usenet), opened.single { it.store == "usenet_accounts" && (it as BackupEntry.Prefs).profile == 1 })
+        // The kids profile has no logins: an empty entry, so a restore sets it as this TV had it.
+        assertEquals(BackupEntry.Prefs("usenet_accounts", 3, emptyMap()), opened.single { it.store == "usenet_accounts" && (it as BackupEntry.Prefs).profile == 3 })
+
+        // A TV that lost its logins restores them.
+        File(filesDir, usenetPath).delete()
+        nowMs += 60_000
+        val sealsBefore = cipher.encryptCalls
+        val staged = runBlocking { stager.stage(source(file.readBytes()), RestoreRequest(setOf(1, 3), device = false, secrets = true, pin = pin)) }
+        assertTrue("$staged", staged is RestoreStageResult.Staged)
+        assertEquals(sealsBefore + 1, cipher.encryptCalls)
+        val stagedFile = dirs.stagedProfileStore(1, BackupCatalog.store("usenet_accounts")!!)
+        val stagedText = stagedFile.readBytes().toString(Charsets.ISO_8859_1)
+        for (secret in usenetSecrets) assertFalse(secret, stagedText.contains(secret))
+
+        val opensBefore = cipher.calls
+        applier().applyIfStaged()
+        // The applier copies ciphertext only: no Keystore before onCreate (Z3).
+        assertEquals(opensBefore, cipher.calls)
+        assertEquals(usenet, storedUsenet())
+        for (secret in usenetSecrets) assertFalse(secret, rawBytes(usenetPath).contains(secret))
+        assertEquals(emptyMap<String, Any>(), values("datastore/usenet_accounts_p3.preferences_pb"))
+    }
+
+    @Test
+    fun `the pre-restore copy holds the TV's Usenet logins unsealed and undoes the restore`() {
+        seedTv()
+        val tvOwn = usenet.copy(indexers = emptyList())
+        storeUsenet(tvOwn)
+        val staged = stage(backup(sealed = true, secrets = secrets + usenetEntry(usenet)), all.copy(secrets = true, pin = pin)) as RestoreStageResult.Staged
+        val copy = staged.copy.inputStream().use { BackupCodec.read(it, vc, trustedCopy = true) } as BackupReadResult.Ok
+        assertTrue(copy.body.copySecrets.contains(usenetEntry(tvOwn)))
+        applier().applyIfStaged()
+        assertEquals(usenet, storedUsenet())
+
+        nowMs += 60_000
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(staged.copy), RestoreRequest(setOf(1, 3), device = false, secrets = true)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(tvOwn, storedUsenet())
+    }
+
+    @Test
+    fun `logins that can't be opened now are left out and the export still runs`() {
+        seedTv()
+        storeUsenet(usenet)
+        cipher.deleteKey()
+        val read = exportToFile(pin).inputStream().use { BackupCodec.read(it, vc) } as BackupReadResult.Ok
+        val opened = BackupCodec.openSecrets(read, pin)
+        assertTrue(opened.none { it.store == "usenet_accounts" && (it as BackupEntry.Prefs).profile == 1 })
+        assertTrue(opened.any { it.store == "usenet_accounts" && (it as BackupEntry.Prefs).profile == 3 })
+    }
+
+    @Test
+    fun `Z5 a backup without passwords never opens the Usenet store or the Keystore`() {
+        seedTv()
+        storeUsenet(usenet)
+        val before = cipher.calls
+        val read = exportToFile(pin = null).inputStream().use { BackupCodec.read(it, vc) } as BackupReadResult.Ok
+        assertEquals(before, cipher.calls)
+        assertTrue(read.body.entries.none { it.store == "usenet_accounts" })
+        // With the PIN but no logins anywhere: still no Keystore call.
+        File(filesDir, usenetPath).delete()
+        val fresh = FakeVaultCipher()
+        val exporter = BackupExporter(filesDir, { prefs.read(it) }, { tvProfiles }, clock, Dispatchers.Unconfined, deviceSealed = UsenetBackupSeal { testVault(filesDir, fresh, Dispatchers.Unconfined) })
+        assertTrue(runBlocking { exporter.export(File(root, "fresh.nkb"), pin) } is BackupExportResult.Written)
+        assertEquals(0, fresh.calls)
+    }
+
+    @Test
+    fun `restored logins this build would not write refuse the restore and make no key`() {
+        seedTv()
+        val bad = listOf(
+            listOf(BackupEntry.Prefs("usenet_accounts", 1, mapOf(UsenetAccountStore.ENTRY_KEY to str("not json")))),
+            listOf(BackupEntry.Prefs("usenet_accounts", 1, mapOf("other" to str("{}")))),
+            listOf(BackupEntry.Prefs("usenet_accounts", 1, mapOf(UsenetAccountStore.ENTRY_KEY to BackupValue.IntValue(1)))),
+            // A good entry staged before a bad one still makes no key: all are checked before any is sealed.
+            listOf(usenetEntry(usenet, 1), BackupEntry.Prefs("usenet_accounts", 2, mapOf(UsenetAccountStore.ENTRY_KEY to str("{")))),
+        )
+        for (entries in bad) {
+            val result = stage(backup(sealed = true, secrets = secrets + entries), all.copy(secrets = true, pin = pin))
+            assertTrue("$result", result is RestoreStageResult.Refused && (result.read as BackupReadResult.Invalid).reason == BackupReadResult.Reason.DAMAGED)
+            assertFalse(dirs.marker.exists() || dirs.staged.exists())
+        }
+        assertEquals(0, cipher.keysMade)
+        assertFalse(File(filesDir, BuiltInSourceVault.KEY_MARKER_NAME).exists())
+    }
+
+    @Test
+    fun `a TV that never had Usenet makes its key at staging, and a failed first seal takes the marker back`() {
+        seedTv()
+        val marker = File(filesDir, BuiltInSourceVault.KEY_MARKER_NAME)
+        val withUsenet = backup(sealed = true, secrets = secrets + usenetEntry(usenet))
+
+        cipher.failEncrypt = true
+        val failed = stage(withUsenet, all.copy(secrets = true, pin = pin))
+        assertTrue("$failed", failed is RestoreStageResult.Failed)
+        assertFalse(marker.exists() || dirs.marker.exists() || dirs.staged.exists())
+
+        cipher.failEncrypt = false
+        cipher.deleteKey()
+        val keysBefore = cipher.keysMade
+        assertTrue(stage(withUsenet, all.copy(secrets = true, pin = pin)) is RestoreStageResult.Staged)
+        assertEquals(keysBefore + 1, cipher.keysMade)
+        assertTrue(marker.exists())
+        applier().applyIfStaged()
+        assertEquals(usenet, storedUsenet())
+    }
+
+    @Test
+    fun `a lost key with its marker present fails the restore, stages nothing and makes no key`() {
+        seedTv()
+        storeUsenet(usenet)
+        cipher.deleteKey()
+        val result = stage(backup(sealed = true, secrets = secrets + usenetEntry(usenet)), all.copy(secrets = true, pin = pin))
+        assertTrue("$result", result is RestoreStageResult.Failed)
+        assertFalse(dirs.marker.exists() || dirs.staged.exists())
+        assertEquals(1, cipher.keysMade)
     }
 
     private companion object {

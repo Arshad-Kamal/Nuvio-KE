@@ -8,6 +8,34 @@ private const val PROFILE_ROW_FULL_SIZE_MAX = 5
 /** Whether a picker row of [itemCount] items (profiles + Add profile) uses the compact sizes (stage six). */
 internal fun profileRowIsCompact(itemCount: Int): Boolean = itemCount > PROFILE_ROW_FULL_SIZE_MAX
 
+/** A picker card that was used (OK or hold): a profile's, or Add profile. */
+internal sealed interface PickerCard {
+    data class Profile(val id: Int) : PickerCard
+    data object Add : PickerCard
+}
+
+/**
+ * Spec 144 D1: the picker item to focus when the row (re)takes focus: the card [used] last (Back from
+ * its options or PIN screen lands on it, not on the first card), else the active profile's, else the
+ * first item; -1 for an empty row. A used card no longer in the row (deleted, Add hidden) falls back.
+ */
+internal fun pickerFocusIndex(
+    profiles: List<UserProfile>,
+    canAddProfile: Boolean,
+    activeProfileId: Int,
+    used: PickerCard?
+): Int {
+    val usedIndex = when (used) {
+        PickerCard.Add -> if (canAddProfile) profiles.size else -1
+        is PickerCard.Profile -> profiles.indexOfFirst { it.id == used.id }
+        null -> -1
+    }
+    if (usedIndex >= 0) return usedIndex
+    val activeIndex = profiles.indexOfFirst { it.id == activeProfileId }
+    if (activeIndex >= 0) return activeIndex
+    return if (profiles.isNotEmpty() || canAddProfile) 0 else -1
+}
+
 /** One row of the profile options panel (u10 stage 6), in panel order. */
 internal enum class ProfileOption { EDIT, SET_PIN, CHANGE_PIN, REMOVE_PIN, DELETE }
 

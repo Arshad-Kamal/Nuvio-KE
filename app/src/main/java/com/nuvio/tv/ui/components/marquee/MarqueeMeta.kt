@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.BasicText
 import androidx.tv.material3.Text
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.theme.NuvioPrimitives
@@ -109,16 +111,20 @@ internal fun Modifier.marqueeStaggered(enter: MarqueeEnter, index: Int): Modifie
     translationY = (1f - p) * enter.risePx
 }
 
-/** Eyebrow in the ambient accent; [accent] is read here so its tween recomposes only this leaf. */
+/**
+ * Eyebrow in the ambient accent. [accent] is read at draw through a color producer (Spec 181 P104),
+ * so its tween redraws this text without recomposing it or its parent. The offscreen layer is what
+ * tv-material 1.1.0's `Text` adds around its `BasicText` (bytecode checked), kept for parity.
+ */
 @Composable
 internal fun MarqueeEyebrow(text: String, accent: () -> Color, modifier: Modifier = Modifier) {
-    Text(
+    BasicText(
         text = text.uppercase(),
         style = NuvioTheme.textStyles.eyebrow,
-        color = accent(),
+        color = { accent() },
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     )
 }
 

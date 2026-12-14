@@ -172,12 +172,11 @@ internal fun SettingsNote(text: String, modifier: Modifier = Modifier, color: Co
 /**
  * A multi-line card drawn like a form row (fill at rest, glass + ring while focus is in it), for
  * Device assessment and Dolby Vision content. Always a focus stop so D-pad scrolling reaches all of
- * it; [onClick] null = read-only (OK does nothing).
+ * it.
  */
 @Composable
 internal fun SettingsCard(
     modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = NuvioTheme.marquee.formRow
@@ -187,10 +186,11 @@ internal fun SettingsCard(
             .fillMaxWidth()
             .onFocusChanged { lit = it.hasFocus }
             .formRowSurface(lit)
+            // The focus stop: read-only, so OK does nothing.
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { onClick?.invoke() }
+                onClick = {}
             )
             .padding(horizontal = tokens.paddingHorizontal, vertical = tokens.paddingVertical),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs),

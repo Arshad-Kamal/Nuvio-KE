@@ -117,6 +117,9 @@ object StreamPrefetchCache {
         return entry
     }
 
+    /** Drops every prefetched pool (Spec 163: Usenet turned off; the key names no source configuration). */
+    fun invalidate() = resetForTest()
+
     /** Test seam: cancel any in-flight prefetch and drop all state. */
     internal fun resetForTest() {
         synchronized(lock) {

@@ -105,7 +105,7 @@ internal fun isRetryablePlaybackError(error: PlaybackException): Boolean {
             val httpCause = error.findCause<HttpDataSource.InvalidResponseCodeException>()
             if (httpCause != null) {
                 val code = httpCause.responseCode
-                !(code in DEAD_LINK_HTTP_RESPONSE_CODES)
+                !isPermanentHttpStatus(code)
             } else {
                 true
             }
@@ -205,8 +205,36 @@ internal fun PlaybackException.findInvalidResponseCodeException(): HttpDataSourc
     return null
 }
 
+/**
+ * The D28 message for the Usenet engine's permanent stream failure (HTTP 410 with `X-Usenet-Failure` from the loopback
+ * engine): provider-* = the
+ * news server refused the sign-in or is over its limit; any other kind (missing-article, hole-limit, invalid-article,
+ * blank-content) = the release can't play. Null for any other response.
+ */
+internal fun usenetStreamFailureMessage(
+    response: HttpDataSource.InvalidResponseCodeException,
+    context: android.content.Context
+): String? {
+    if (response.responseCode != 410) return null
+    // Only the engine on this TV: an addon's server sending the header keeps the usual words.
+    if (response.dataSpec.uri.host != "127.0.0.1") return null
+    val kind = usenetStreamFailureKind(response.headerFields) ?: return null
+    return context.getString(
+        if (kind.startsWith("provider")) com.nuvio.tv.R.string.player_usenet_error_provider
+        else com.nuvio.tv.R.string.player_usenet_error_unplayable
+    )
+}
+
+/** The `X-Usenet-Failure` value of a response's headers (any case; OkHttp's multimap lowercases names). */
+internal fun usenetStreamFailureKind(headers: Map<String, List<String>>?): String? =
+    headers?.entries?.firstOrNull { it.key.equals("X-Usenet-Failure", ignoreCase = true) }
+        ?.value?.firstOrNull()?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
 internal fun PlaybackException.toDisplayMessage(context: android.content.Context): String {
     val responseException = findInvalidResponseCodeException()
+    // Spec 163 U5 (H3): the Usenet engine ends a release it can't finish with 410 + X-Usenet-Failure (engine
+    // `stream_failure.go`); the D28 words say why, not "link expired" (PlaybackFailureCopy shows them as the title).
+    responseException?.let { usenetStreamFailureMessage(it, context) }?.let { return it }
     if (responseException != null) {
         val code = responseException.responseCode
         val statusText = responseException.responseMessage?.takeIf { it.isNotBlank() }
@@ -298,6 +326,15 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
     // HTTP rung and the parsing probe's tail (mime-clear retry, mpv hop, DEAD_LINK) handle them.
     if (isDeadSourcePlaybackError(error)) return false
     if (errorRetryCount >= MAX_AUTO_RETRIES) return false
+    if (skipsPlayerRetryOnRateLimit(
+            httpStatus = error.findCause<HttpDataSource.InvalidResponseCodeException>()?.responseCode,
+            firstFrameRendered = hasRenderedFirstFrame,
+            bytesRead = PlaybackByteCounter.totalBytes
+        )
+    ) {
+        Log.w(PlayerRuntimeController.TAG, "429 since the start with no bytes read; no player retry")
+        return false
+    }
 
     val paused = userPausedManually
     val attempt = errorRetryCount
@@ -1138,7 +1175,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
                 )
             )
         }
-        switchToSourceStream(next, handPicked = false, resetFailoverBudget = false)
+        switchToSourceStream(next, handPicked = false, resetFailoverBudget = false, fromPanel = false)
     }
     return true
 }
@@ -1245,7 +1282,7 @@ internal fun PlayerRuntimeController.playNextSourceFromFailureBox() {
         )
     }
     // Spec 131 D4: one press, one source: the user's pick.
-    switchToSourceStream(next, handPicked = true, resetFailoverBudget = false)
+    switchToSourceStream(next, handPicked = true, resetFailoverBudget = false, fromPanel = false)
 }
 
 /**
@@ -1255,11 +1292,15 @@ internal fun PlayerRuntimeController.playNextSourceFromFailureBox() {
  * Spec 131 D2: also for a placeholder ("not cached" yet), see [retryPlaceholderFromFailureBox].
  */
 internal fun PlayerRuntimeController.retryFromFailureBox() {
-    if (_uiState.value.error == null || currentStreamUrl.isBlank()) return
+    if (_uiState.value.error == null) return
+    if (currentStreamUrl.isBlank() && currentUsenetHandle == null) return
     resetErrorRetryState()
     // The nt6 per-URL budget too: Retry is the user's own new start of this URL.
     autoRecoveryCountForCurrentStream = 0
     unmarkPlayingSourceDead()
+    // Spec 163 U3c: a Usenet release whose session is gone (or never opened) opens again; its URL can't be replayed.
+    if (retryUsenetFromFailureBox()) return
+    if (currentStreamUrl.isBlank()) return
     if (placeholderRejectedForStream) {
         retryPlaceholderFromFailureBox()
         return
@@ -1317,7 +1358,7 @@ private fun PlayerRuntimeController.retryPlaceholderFromFailureBox() {
             return@launch
         }
         ParallelRangeDataSource.releaseRetainedSession()
-        switchToSourceStream(row, handPicked = currentStreamHandPicked)
+        switchToSourceStream(row, handPicked = currentStreamHandPicked, fromPanel = false)
     }
     errorRetryJob = job
     job.start()
@@ -1505,7 +1546,7 @@ internal fun PlayerRuntimeController.refreshLinkAndReplay(failure: PlaybackFailu
         )
         ParallelRangeDataSource.releaseRetainedSession()
         if (positionMs > 0L) _uiState.update { it.copy(pendingSeekPosition = positionMs) }
-        switchToSourceStream(row, handPicked = currentStreamHandPicked, resetFailoverBudget = false)
+        switchToSourceStream(row, handPicked = currentStreamHandPicked, resetFailoverBudget = false, fromPanel = false)
         // The switch normalizes the URL ([PlayerMediaSourceFactory.normalizePlaybackRequest]); the
         // gate reads that one.
         linkRefreshedStreamUrls.add(currentStreamUrl)

@@ -662,16 +662,10 @@
     <string name="playback_show_loading_status">Vis indlæsningsstatus</string>
     <string name="playback_show_loading_status_sub">Vis trin-for-trin-fremskridt mens afspilleren initialiserer.</string>
     <string name="player_sync_line">Synkronisér linje</string>
-    <string name="subtitle_timing_press_sync">Tryk Synkronisér, når du hører en dialogreplik.</string>
-    <string name="subtitle_timing_sync_button">Synkronisér</string>
     <string name="subtitle_timing_select_addon_first">Vælg et addon-undertekstspor først.</string>
     <string name="subtitle_auto_sync_select_addon_track">Vælg et addon-undertekstspor for at bruge Auto-synkronisering.</string>
     <string name="subtitle_auto_sync_applied">Synkronisering anvendt: %1$s</string>
     <string name="subtitle_timing_loading">Indlæser undertekstlinjer…</string>
-    <string name="subtitle_timing_no_lines_found">Ingen undertekstlinjer fundet omkring dette tidspunkt.</string>
-    <string name="subtitle_timing_press_back_cancel">Tryk tilbage for at annullere</string>
-    <string name="subtitle_timing_captured_at">Fanget ved %1$s</string>
-    <string name="subtitle_timing_capturing">Fanger…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nøgenhed</string>

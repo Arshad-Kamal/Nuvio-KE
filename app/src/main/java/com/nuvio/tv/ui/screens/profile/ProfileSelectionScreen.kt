@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ import com.nuvio.tv.core.profile.PinLockouts
 import android.os.SystemClock
 import com.nuvio.tv.core.sync.SetProfilePinResult
 import com.nuvio.tv.data.remote.supabase.ProfileBackgroundCatalogItem
+import com.nuvio.tv.domain.contentfilter.HiddenTitle
 import com.nuvio.tv.domain.model.ContentRatingCap
 import com.nuvio.tv.domain.model.UserProfile
 import com.nuvio.tv.ui.components.CustomProfileBackgroundImage
@@ -234,6 +236,8 @@ fun ProfileSelectionScreen(
     var focusedAvatarColor by remember { mutableStateOf(Color(0xFF1E88E5)) }
     var focusedProfileId by remember { mutableStateOf<Int?>(null) }
     var optionsRequest by remember { mutableStateOf<ProfileOptionsRequest?>(null) }
+    // The card last used (OK or hold): the row focuses it again when it comes back (Spec 144 D1).
+    var usedCard by remember { mutableStateOf<PickerCard?>(null) }
     var profileToDelete by remember { mutableStateOf<UserProfile?>(null) }
     // The open editor (stages 7, 8): a new profile or an edit; null when closed.
     var editorDraft by remember { mutableStateOf<ProfileEditorDraft?>(null) }
@@ -354,6 +358,9 @@ fun ProfileSelectionScreen(
             label = "profilePinTransition"
         ) { activePinOverlay ->
             if (activePinOverlay == null) {
+                // A layer over the row holds focus; once the last one closes, the row refocuses the used card.
+                val rowCovered = pinOverlayState != null || optionsRequest != null ||
+                    editorDraft != null || profileToDelete != null
                 ProfileSelectionMainContent(
                     header = header,
                     showHint = !toast.onScreen,
@@ -363,8 +370,11 @@ fun ProfileSelectionScreen(
                     profilePinEnabled = profilePinEnabled,
                     ratingCapById = ratingCapById.orEmpty(),
                     avatarArtById = avatarArtById,
+                    usedCard = usedCard,
+                    rowCovered = rowCovered,
                     onProfileFocused = onProfileFocusedChange,
                     onProfileSelected = { profile ->
+                        usedCard = PickerCard.Profile(profile.id)
                         if (isManagementMode) {
                             optionsRequest = ProfileOptionsRequest(profile, openedByHold = false)
                         } else {
@@ -377,6 +387,7 @@ fun ProfileSelectionScreen(
                         }
                     },
                     onProfileLongPress = { profile ->
+                        usedCard = PickerCard.Profile(profile.id)
                         if (optionsNeedPin(isManagementMode, hasPin = profilePinEnabled[profile.id] == true)) {
                             pinOverlayError = null
                             pinOverlayState = ProfilePinOverlayState.UnlockForOptions(profile)
@@ -384,7 +395,10 @@ fun ProfileSelectionScreen(
                             optionsRequest = ProfileOptionsRequest(profile, openedByHold = true)
                         }
                     },
-                    onAddProfileClick = { editorDraft = ProfileEditorDraft.create() }
+                    onAddProfileClick = {
+                        usedCard = PickerCard.Add
+                        editorDraft = ProfileEditorDraft.create()
+                    }
                 )
             } else {
                 val dpadUnlock = dpadUnlockState
@@ -556,6 +570,9 @@ fun ProfileSelectionScreen(
                 } else {
                     null
                 },
+                // Spec 167 C: the list as stored now (a hide on a title's page shows at once); OK unhides at once.
+                hiddenTitles = draft.original?.id?.let { contentFiltersById?.get(it)?.storedOrNull()?.hiddenTitles }.orEmpty(),
+                onUnhide = draft.original?.id?.let { id -> { title: HiddenTitle -> viewModel.unhideTitle(id, title.keys) } },
                 library = library,
                 photoUserNames = { photo -> photoUsers(photo.id, profiles, lookEntriesById, library.sets).map { it.name } },
                 onRemovePhoto = { photo ->
@@ -962,6 +979,8 @@ private fun ProfileSelectionMainContent(
     profilePinEnabled: Map<Int, Boolean>,
     ratingCapById: Map<Int, ContentRatingCap?>,
     avatarArtById: Map<Int, AvatarArt?>,
+    usedCard: PickerCard?,
+    rowCovered: Boolean,
     onProfileFocused: (UserProfile) -> Unit,
     onProfileSelected: (UserProfile) -> Unit,
     onProfileLongPress: (UserProfile) -> Unit,
@@ -1005,6 +1024,8 @@ private fun ProfileSelectionMainContent(
             profilePinEnabled = profilePinEnabled,
             ratingCapById = ratingCapById,
             avatarArtById = avatarArtById,
+            usedCard = usedCard,
+            rowCovered = rowCovered,
             onProfileFocused = onProfileFocused,
             onProfileSelected = onProfileSelected,
             onProfileLongPress = onProfileLongPress,
@@ -1023,7 +1044,12 @@ private fun ProfileSelectionMainContent(
     }
 }
 
-/** One centred row: full-size circles up to five items, the compact size at six (profiles + Add; [profileRowIsCompact]). */
+/**
+ * One centred row: full-size circles up to five items, the compact size at six (profiles + Add;
+ * [profileRowIsCompact]). Focus goes to [pickerFocusIndex]'s item on load, when the row changes, and
+ * when [rowCovered] clears (a panel or the editor over the row closed); the PIN screen replaces the
+ * row, so its return composes the row anew.
+ */
 @Composable
 private fun ProfileGrid(
     profiles: List<UserProfile>,
@@ -1032,6 +1058,8 @@ private fun ProfileGrid(
     profilePinEnabled: Map<Int, Boolean>,
     ratingCapById: Map<Int, ContentRatingCap?>,
     avatarArtById: Map<Int, AvatarArt?>,
+    usedCard: PickerCard?,
+    rowCovered: Boolean,
     onProfileFocused: (UserProfile) -> Unit,
     onProfileSelected: (UserProfile) -> Unit,
     onProfileLongPress: (UserProfile) -> Unit,
@@ -1039,19 +1067,14 @@ private fun ProfileGrid(
     modifier: Modifier = Modifier
 ) {
     val totalItems = profiles.size + if (canAddProfile) 1 else 0
-    val initialFocusIndex = remember(profiles, activeProfileId, canAddProfile) {
-        profiles.indexOfFirst { it.id == activeProfileId }
-            .takeIf { it >= 0 }
-            ?: if (profiles.isNotEmpty()) 0 else if (canAddProfile) 0 else -1
-    }
     val focusRequesters = remember(totalItems) {
         List(totalItems) { FocusRequester() }
     }
+    // Read when the effect runs, not a key: a newly used card must not pull focus while its layer opens.
+    val focusIndex by rememberUpdatedState(pickerFocusIndex(profiles, canAddProfile, activeProfileId, usedCard))
 
-    LaunchedEffect(totalItems, initialFocusIndex) {
-        if (focusRequesters.isNotEmpty() && initialFocusIndex in focusRequesters.indices) {
-            focusRequesters[initialFocusIndex].requestFocusAfterFrames()
-        }
+    LaunchedEffect(totalItems, activeProfileId, rowCovered) {
+        if (!rowCovered) focusRequesters.getOrNull(focusIndex)?.requestFocusAfterFrames()
     }
 
     if (profiles.isEmpty() && !canAddProfile) {

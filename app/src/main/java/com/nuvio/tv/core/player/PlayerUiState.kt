@@ -3,8 +3,10 @@ package com.nuvio.tv.core.player
 import com.nuvio.tv.data.local.FrameRateMatchingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.LibassRenderType
+import com.nuvio.tv.data.local.OsdControlsLayout
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
+import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.core.stream.FacetFilter
@@ -65,6 +67,8 @@ data class PlayerUiState(
     val currentStreamInfoHash: String? = null, // InfoHash of the playing stream (findCurrentStreamIndex: source-panel highlight, dead-source failover)
     val currentStreamFileIdx: Int? = null, // FileIdx of the playing stream (findCurrentStreamIndex, as above)
     val currentStreamAddonName: String? = null, // Addon name of the currently playing stream
+    /** Spec 163 U3c: the playing built-in Usenet release's handle (its row has no URL to match); null otherwise. */
+    val currentStreamUsenetHandle: String? = null,
     val backdrop: String? = null,
     val logo: String? = null,
     val description: String? = null,
@@ -90,6 +94,10 @@ data class PlayerUiState(
     val loadingProgress: Float? = null,
     val pauseOverlayEnabled: Boolean = false,
     val osdClockEnabled: Boolean = true,
+    /** Spec 173: the OSD's button layout and whether its title shows the [logo] (else text). */
+    val osdControlsLayout: OsdControlsLayout = OsdControlsLayout.CENTRED,
+    val osdTitleLogo: Boolean = true,
+    val confirmExitPlayer: Boolean = true,
     val showPauseOverlay: Boolean = false,
     val audioTracks: List<TrackInfo> = emptyList(),
     val subtitleTracks: List<TrackInfo> = emptyList(),
@@ -109,11 +117,15 @@ data class PlayerUiState(
     val showSubtitleDelayOverlay: Boolean = false,
     val subtitleDelayMs: Int = 0,
     val subtitleManualSyncCues: List<SubtitleSyncCue> = emptyList(),
-    val subtitleManualSyncCapturedVideoMs: Long? = null,
     val subtitleManualSyncStatus: String? = null,
     val subtitleManualSyncError: String? = null,
     val subtitleManualSyncLoading: Boolean = false,
     val subtitleManualSyncLoadedTrackKey: String? = null,
+    /** Spec 133: Manual sync's own play intent, set by its open and Play/Pause; with [isBuffering] it keeps a
+     *  rebuffer (Exo's isPlaying false) reading as playing in the panel. */
+    val subtitleManualSyncPlayIntent: Boolean = false,
+    /** Spec 133 D3: Manual sync paused playback on entry, so closing it resumes. */
+    val subtitleManualSyncResumeOnClose: Boolean = false,
     /**
      * Spec 108: addonSubtitleKey of the addon subtitle AutoSync retimed, while that retimed attachment is
      * the one on screen (the Subtitles panel's "Auto synced" chip); null otherwise.
@@ -366,9 +378,12 @@ sealed class PlayerEvent {
     data object OnShowSubtitleOverlay : PlayerEvent()
     data object OnShowSubtitleTimingDialog : PlayerEvent()
     data object OnDismissSubtitleTimingDialog : PlayerEvent()
-    data object OnCaptureSubtitleManualSyncTime : PlayerEvent()
     data class OnApplySubtitleManualSyncCue(val cueStartTimeMs: Long) : PlayerEvent()
     data object OnReloadSubtitleManualSyncCues : PlayerEvent()
+    /** Spec 133: Play/Pause inside Manual sync (no OSD, no pause overlay). */
+    data object OnToggleManualSyncPlayback : PlayerEvent()
+    /** Spec 133: Manual sync's "Replay 5 s". */
+    data object OnReplayManualSync : PlayerEvent()
     /** Spec 108: the AutoSync no-fit toast was shown. */
     data object OnAutoSyncNoFitNoticeShown : PlayerEvent()
     data object OnShowSubtitleDelayOverlay : PlayerEvent()
@@ -422,8 +437,16 @@ sealed class PlayerEvent {
     /** Spec 62 H2c: the HDR brightness, in percent (clamped and snapped by the store). */
     data class OnSetSubtitleHdrBrightness(val percent: Int) : PlayerEvent()
     data class OnSetSubtitleBold(val bold: Boolean) : PlayerEvent()
+    /** Spec 172 S2: writes the preset's six style fields at once. */
+    data class OnSetSubtitlePreset(val preset: SubtitleStylePreset) : PlayerEvent()
     data class OnSetSubtitleEdgeStyle(val style: SubtitleEdgeStyle) : PlayerEvent()
     data class OnSetSubtitleOutlineColor(val color: Int) : PlayerEvent()
+    /** Spec 172 S4: the Outline width level (the store clamps 1..5). */
+    data class OnSetSubtitleOutlineWidth(val width: Int) : PlayerEvent()
+    /** Spec 172 S3: font [id] (null = Default) with the family mpv selects it by; ExoPlayer draws it at once, mpv from the next video. */
+    data class OnSetSubtitleFont(val id: String?, val family: String?) : PlayerEvent()
+    /** Spec 172 S3: the background colour with its opacity (0 = None). */
+    data class OnSetSubtitleBackgroundColor(val color: Int) : PlayerEvent()
     data class OnSetSubtitleVerticalOffset(val offset: Int) : PlayerEvent()
     /** [hdr]: the style view showed the HDR style, so its HDR colour and brightness reset instead of the text colour. */
     data class OnResetSubtitleDefaults(val hdr: Boolean) : PlayerEvent()

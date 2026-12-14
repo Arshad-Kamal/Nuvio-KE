@@ -3,6 +3,10 @@ package com.nuvio.tv.data.repository
 import android.content.Context
 import android.util.Log
 import com.nuvio.tv.R
+import com.nuvio.tv.core.builtinsources.BuiltInSources
+import com.nuvio.tv.core.builtinsources.UsenetSearchSetup
+import com.nuvio.tv.core.builtinsources.usenet.UsenetSearchRequest
+import com.nuvio.tv.core.builtinsources.usenet.UsenetStreams
 import com.nuvio.tv.core.di.aioStreamDataUserAgent
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.network.safeAddonApiCall
@@ -22,10 +26,13 @@ import com.nuvio.tv.domain.repository.StreamRepository
 import com.nuvio.tv.core.util.safeHost
 import com.nuvio.tv.core.health.AddonHealthStore
 import com.nuvio.tv.core.health.HealthOutcome
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -33,6 +40,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import com.nuvio.tv.core.player.MemoryBudget
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.nuvio.tv.core.util.encodeUrlArg
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -42,9 +52,8 @@ private const val TAG = "StreamRepositoryImpl"
 /**
  * Per-addon deadline for a single stream fetch.
  *
- * Without this each addon inherits only the shared client's connect(30s) +
- * read(60s) budget, so one unresponsive source can hold its slot for ~90s
- * while every other addon has long since answered. 25s is deliberately
+ * Without this a stuck source holds its slot up to the @Api client's 30s
+ * callTimeout while every other addon has long since answered. 25s is deliberately
  * generous: a cold scrape on a large title legitimately takes ten-plus
  * seconds, and the self-hosted AIOStreams gateway (Spec 39 S3) answers a
  * title's first visit in ~15-16s because it waits for its slowest web source
@@ -57,6 +66,24 @@ private const val TAG = "StreamRepositoryImpl"
  * the cut fell at 20s as an error and this 25s never applied.
  */
 private const val ADDON_STREAM_FETCH_TIMEOUT_MS = 25_000L
+
+/**
+ * Spec 149 L1: runs one addon fetch inside a [slots] permit, starting its [timeoutMs] deadline
+ * only once the permit is held, so an addon queued behind slow ones is not timed out for the
+ * wait. [onStart] fires as the permit is taken (the ADDON_MS clock). The deadline still runs while
+ * OkHttp queues the call; the @Api client's per-host limit (2x the slot count,
+ * NetworkModule.provideApiOkHttpClient, Spec 187) keeps up to two overlapping batches on one host
+ * out of that queue.
+ */
+internal suspend fun <T> withFetchSlot(
+    slots: Semaphore,
+    timeoutMs: Long,
+    onStart: () -> Unit,
+    block: suspend () -> T
+): T = slots.withPermit {
+    onStart()
+    withTimeout(timeoutMs) { block() }
+}
 
 /** Bounds the upstream names one gateway answer can report (untrusted input; AIOStreams sends one per upstream). */
 private const val MAX_MISSING_UPSTREAMS = 20
@@ -78,7 +105,10 @@ class StreamRepositoryImpl @Inject constructor(
     private val api: AddonApi,
     private val addonRepository: AddonRepository,
     private val profileManager: ProfileManager,
-    private val healthStore: AddonHealthStore
+    private val healthStore: AddonHealthStore,
+    private val builtInSources: BuiltInSources,
+    /** Built only while a profile's Usenet is on (Spec 163 F4, Z4). */
+    private val usenetStreams: Lazy<UsenetStreams>
 ) : StreamRepository {
 
     /**
@@ -115,7 +145,9 @@ class StreamRepositoryImpl @Inject constructor(
 
     private data class StreamSourceConfigurationSnapshot(
         val profileId: Int,
-        val addons: List<Addon>
+        val addons: List<Addon>,
+        /** The profile's built-in Usenet, null while off (Spec 163 U3a). */
+        val usenet: UsenetSearchSetup?
     )
 
     override fun getStreamsFromAllAddons(
@@ -132,7 +164,7 @@ class StreamRepositoryImpl @Inject constructor(
             videoId = videoId,
             season = season,
             episode = episode,
-            sourceConfiguration = buildSourceConfigurationKey(sourceConfiguration.addons)
+            sourceConfiguration = buildSourceConfigurationKey(sourceConfiguration.addons, sourceConfiguration.usenet)
         )
 
         emitAll(
@@ -143,7 +175,11 @@ class StreamRepositoryImpl @Inject constructor(
                 fetchStreamsFromAllSources(
                     type = type,
                     videoId = videoId,
-                    addons = sourceConfiguration.addons
+                    addons = sourceConfiguration.addons,
+                    profileId = sourceConfiguration.profileId,
+                    usenet = sourceConfiguration.usenet?.let { setup ->
+                        UsenetStreams.requestFor(type, videoId, season, episode)?.let { setup to it }
+                    }
                 )
             }
         )
@@ -155,12 +191,15 @@ class StreamRepositoryImpl @Inject constructor(
             // Not first(): at cold start that reads the empty StateFlow seed and the
             // search ends with "no supported addon".
             val addons = awaitInstalledAddons(addonRepository.getInstalledAddons())
+            // One flag read while Usenet is off (Z5); the set-up is read only while it is on.
+            val usenet = builtInSources.usenetSearchSetup(profileId)
 
             if (profileManager.activeProfileId.value != profileId) continue
 
             return StreamSourceConfigurationSnapshot(
                 profileId = profileId,
-                addons = addons
+                addons = addons,
+                usenet = usenet
             )
         }
     }
@@ -168,7 +207,9 @@ class StreamRepositoryImpl @Inject constructor(
     private fun fetchStreamsFromAllSources(
         type: String,
         videoId: String,
-        addons: List<Addon>
+        addons: List<Addon>,
+        profileId: Int,
+        usenet: Pair<UsenetSearchSetup, UsenetSearchRequest>?
     ): Flow<NetworkResult<List<AddonStreams>>> = flow {
         emit(NetworkResult.Loading)
         // P0 instrument: whole-scrape wall time. Grep anchor: SCRAPE_TOTAL.
@@ -180,7 +221,8 @@ class StreamRepositoryImpl @Inject constructor(
                 addon.streamRequestType(type, videoId)?.let { requestType -> addon to requestType }
             }
 
-            val attemptedAddonNames = streamAddons.map { (addon, _) -> addon.displayName }
+            val attemptedAddonNames = streamAddons.map { (addon, _) -> addon.displayName } +
+                listOfNotNull(UsenetStreams.GROUP.takeIf { usenet != null })
             val attemptedFailures = java.util.Collections.synchronizedList(
                 mutableListOf<StreamAttemptFailure>()
             )
@@ -191,26 +233,30 @@ class StreamRepositoryImpl @Inject constructor(
             coroutineScope {
                 // Channel to receive results as they complete
                 val resultChannel = Channel<AddonStreams>(Channel.UNLIMITED)
-                
-                // Track number of pending jobs; the last addon job's finally
-                // closes the channel. With no stream addons nothing would ever
-                // close it, so close up front and let the drain loop fall through.
-                val totalJobs = streamAddons.size
-                val completedJobs = java.util.concurrent.atomic.AtomicInteger(0)
-                if (totalJobs == 0) resultChannel.close()
 
-                // Launch addon jobs
+                // Every source job, addon or built-in: the coordinator below closes the channel
+                // once all of them ended (Spec 163 F7.3), so the drain loop ends with the last.
+                val sourceJobs = mutableListOf<Job>()
+
+                // Launch addon jobs, at most streamFetchConcurrency fetching at once (Spec 149 L1).
+                val addonFetchSlots = Semaphore(MemoryBudget.streamFetchConcurrency)
                 streamAddons.forEach { (addon, requestType) ->
-                    launch {
-                        // P0 instrument: per-addon wall time, from job launch to
-                        // completion, timeout, error or cancellation. Grep anchor:
-                        // ADDON_MS. Logged in the finally so every exit path,
-                        // including the rethrown cancellation, produces a line.
-                        val addonT0 = android.os.SystemClock.elapsedRealtime()
+                    sourceJobs += launch {
+                        // P0 instrument: per-addon wall time, from taking a fetch slot to
+                        // completion, timeout, error or cancellation; wait= is the time
+                        // queued for the slot. Grep anchor: ADDON_MS. Logged in the finally
+                        // so every exit path, including the rethrown cancellation, produces
+                        // a line (ms=0 when cancelled before a slot freed).
+                        val queuedAt = android.os.SystemClock.elapsedRealtime()
+                        var addonT0: Long? = null // set when a slot is taken
                         var addonOutcome = "cancelled"
                         var addonStreamCount = 0
                         try {
-                          withTimeout(ADDON_STREAM_FETCH_TIMEOUT_MS) {
+                          withFetchSlot(
+                              addonFetchSlots,
+                              ADDON_STREAM_FETCH_TIMEOUT_MS,
+                              onStart = { addonT0 = android.os.SystemClock.elapsedRealtime() }
+                          ) {
                             val streamsResult = getStreamsFromAddon(
                                 addon.baseUrl, requestType, videoId, addon.displayName, addon.logo,
                                 userAgent = if (addon.isAioStreams()) aioStreamDataUserAgent() else null
@@ -310,19 +356,29 @@ class StreamRepositoryImpl @Inject constructor(
                                 detail = e.message ?: context.getString(com.nuvio.tv.R.string.stream_error_detail_addon_request_failed)
                             )
                         } finally {
-                            val addonMs = android.os.SystemClock.elapsedRealtime() - addonT0
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            val startedAt = addonT0
+                            val addonMs = if (startedAt != null) now - startedAt else 0L
+                            val waitMs = (startedAt ?: now) - queuedAt
                             Log.i(
                                 TAG,
                                 "ADDON_MS name=${addon.displayName} " +
-                                    "ms=$addonMs " +
+                                    "ms=$addonMs wait=$waitMs " +
                                     "streams=$addonStreamCount outcome=$addonOutcome"
                             )
                             recordAddonHealth(addon.baseUrl, addonOutcome, addonMs)
-                            if (completedJobs.incrementAndGet() >= totalJobs) {
-                                resultChannel.close()
-                            }
                         }
                     }
+                }
+
+                usenet?.let { (setup, request) ->
+                    sourceJobs += launchUsenetSearches(profileId, setup, request, resultChannel, attemptedFailures)
+                }
+
+                // With no source job, joinAll returns at once and the drain loop falls through.
+                launch {
+                    sourceJobs.joinAll()
+                    resultChannel.close()
                 }
 
                 // Emit results as they arrive, greedily draining whatever has
@@ -348,6 +404,8 @@ class StreamRepositoryImpl @Inject constructor(
                     "groups=${accumulatedResults.size} " +
                     "streams=${accumulatedResults.sumOf { it.streams.size }}"
             )
+            // Spec 149 L3: memory at the fan-out's peak, the L1 measurement point.
+            com.nuvio.tv.core.util.MemoryDiagnostics.snapshot("scrape_end")
 
             // Emit final result (even if empty)
             if (accumulatedResults.isEmpty()) {
@@ -370,12 +428,75 @@ class StreamRepositoryImpl @Inject constructor(
         }
     }
 
-    private fun buildSourceConfigurationKey(addons: List<Addon>): String = buildString {
+    private fun buildSourceConfigurationKey(addons: List<Addon>, usenet: UsenetSearchSetup?): String = buildString {
         append("addons:")
         addons.forEach { addon ->
             append("|addon:").append(addon)
         }
+        // An edited Usenet set-up, or Usenet turned on or off, searches again.
+        usenet?.let { append("|usenet:").append(it.generation) }
     }.sha256()
+
+    /**
+     * Spec 163 U3a: one job per indexer and search (the episode, plus the season's packs for a series), beside the addon
+     * jobs, each sending its rows as the "Usenet" group ([mergeResult] joins them). An indexer's failure is logged by
+     * category, never shown (F7.4); with no row at all, Usenet counts as a source that found nothing.
+     */
+    private fun kotlinx.coroutines.CoroutineScope.launchUsenetSearches(
+        profileId: Int,
+        setup: UsenetSearchSetup,
+        request: UsenetSearchRequest,
+        resultChannel: Channel<AddonStreams>,
+        attemptedFailures: MutableList<StreamAttemptFailure>
+    ): List<Job> {
+        val searches = setup.accounts.indexers.flatMap { indexer ->
+            listOf(indexer to false) + listOfNotNull((indexer to true).takeIf { request.series })
+        }
+        val found = java.util.concurrent.atomic.AtomicInteger(0)
+        val jobs = searches.map { (indexer, wholeSeason) ->
+            launch {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                var outcome = "cancelled"
+                var count = 0
+                try {
+                    val rows = withTimeout(ADDON_STREAM_FETCH_TIMEOUT_MS) {
+                        usenetStreams.get().search(profileId, indexer, request, wholeSeason)
+                    }
+                    count = rows.size
+                    outcome = if (rows.isEmpty()) "empty" else "ok"
+                    if (rows.isNotEmpty()) {
+                        found.addAndGet(rows.size)
+                        resultChannel.send(AddonStreams(UsenetStreams.GROUP, addonLogo = null, streams = rows))
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    if (!isActive) throw e
+                    outcome = "timeout"
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    // The client's errors are categories: no URL, key or body (U2).
+                    outcome = e.javaClass.simpleName
+                } finally {
+                    // No host or name: an indexer's name comes from its host (U4a).
+                    Log.i(
+                        TAG,
+                        "USENET_MS season=$wholeSeason ms=${android.os.SystemClock.elapsedRealtime() - t0} " +
+                            "streams=$count outcome=$outcome"
+                    )
+                }
+            }
+        }
+        // Once every search ended with nothing, Usenet reads as a source that found nothing for the all-failed message.
+        return jobs + launch {
+            jobs.joinAll()
+            if (found.get() == 0) {
+                attemptedFailures += StreamAttemptFailure(
+                    addonName = UsenetStreams.GROUP,
+                    kind = StreamFailureKind.MISSING,
+                    detail = context.getString(R.string.stream_error_detail_no_streams_for_id)
+                )
+            }
+        }
+    }
 
     private fun String.sha256(): String =
         MessageDigest.getInstance("SHA-256")
@@ -448,7 +569,8 @@ class StreamRepositoryImpl @Inject constructor(
         if (gateway || streamData?.upstream == null) this else copy(streamData = streamData.copy(upstream = null))
 
     private fun Stream.dedupKey(): String =
-        infoHash?.lowercase()?.let { hash -> "$hash:${fileIdx ?: ""}" }
+        usenet?.targetUrl()
+            ?: infoHash?.lowercase()?.let { hash -> "$hash:${fileIdx ?: ""}" }
             ?: clientResolve?.infoHash?.lowercase()?.let { hash -> "$hash:${clientResolve.fileIdx}" }
             ?: url
             ?: externalUrl

@@ -23,12 +23,14 @@ import androidx.media3.ui.SubtitleView
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.applySubtitleLook
+import com.nuvio.tv.core.player.exoOutlineWidthLevel
+import com.nuvio.tv.core.player.withOutlineWidth
 import com.nuvio.tv.data.local.SubtitleStyleSettings
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 /**
  * `.l11pv` (stage 21): a Tears of Steel still with one cue drawn by the player's own SubtitleView
- * and look ([applySubtitleLook]: colours, edge, weight, offset), the size scaled to the strip.
+ * and look ([applySubtitleLook]: colours, edge, weight, offset; the outline width span, Spec 172 S4), the size scaled to the strip.
  * Still: (CC) Blender Foundation, mango.blender.org, CC BY 3.0 (credited in docs/design.md).
  * [hdr]: draw [style]'s HDR look ([SubtitleStyleSettings.forOutput], as the player does) and tag it
  * "Preview · HDR" (Spec 62 D12).
@@ -55,7 +57,8 @@ internal fun SubtitlePreview(style: SubtitleStyleSettings, modifier: Modifier = 
             factory = { context -> SubtitleView(context) },
             update = { view ->
                 view.applySubtitleLook(style.forOutput(hdrOutput = hdr), ownSsaStyle = false, textScale = textScale)
-                view.setCues(listOf(Cue.Builder().setText(line).build()))
+                // Spec 172 S4: the Outline width as the player draws it (the span scales with the strip's text size).
+                view.setCues(listOf(Cue.Builder().setText(line).build().withOutlineWidth(style.exoOutlineWidthLevel())))
             },
             // A picture only: D-pad moves between the chips and the rows straight past it.
             modifier = Modifier.fillMaxSize().focusProperties { canFocus = false }

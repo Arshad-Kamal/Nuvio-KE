@@ -14,6 +14,7 @@ import com.nuvio.tv.R
 import com.nuvio.tv.data.local.AVAILABLE_SUBTITLE_LANGUAGES
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.domain.model.Subtitle
+import com.nuvio.tv.ui.screens.player.subtitleMatchesFile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -358,7 +359,8 @@ private fun PlayerRuntimeController.rememberEffectiveExoSubtitleSelectionForEngi
                 id = addon.id,
                 url = addon.url,
                 language = addon.lang,
-                addonName = addon.addonName
+                addonName = addon.addonName,
+                label = addon.label
             )
         }
         else -> null
@@ -438,7 +440,8 @@ internal fun buildEffectiveTrackPreferenceSnapshot(
                 id = selected.id,
                 url = selected.url,
                 language = selected.lang,
-                addonName = selected.addonName
+                addonName = selected.addonName,
+                label = selected.label
             )
         }
         state.selectedSubtitleTrackIndex >= 0 ->
@@ -892,6 +895,11 @@ internal fun PlayerRuntimeController.applyPersistedTrackPreference(
 
     val subtitleStep = pending.subtitle?.let { subtitleSelection ->
         val state = _uiState.value
+        val streamSubtitleUrls = if (currentStreamSubtitles.isEmpty()) {
+            emptySet()
+        } else {
+            currentStreamSubtitles.mapTo(HashSet()) { it.url }
+        }
         TrackSelectionResolver.subtitleStep(
             selection = subtitleSelection,
             subtitleTracks = subtitleTracks,
@@ -900,6 +908,7 @@ internal fun PlayerRuntimeController.applyPersistedTrackPreference(
             carrySourceEngine = source.carrySourceEngine,
             usingMpv = isUsingMpvEngine(),
             sparseMpvSubtitleMetadata = hasSparseMpvSubtitleMetadataForEngineSwitch(subtitleTracks),
+            streamSubtitleUrls = streamSubtitleUrls,
             matchInternal = { target, carryEngine ->
                 if (carryEngine != null) {
                     findMatchingTrackIndexForEngineSwitchToMpv(
@@ -1255,6 +1264,21 @@ internal fun selectedAudioLanguageTarget(track: TrackInfo): String? {
     }?.code
 }
 
+/**
+ * The addon subtitle auto-pick takes for [target]: among [subtitles] in that language that pass [allowed], the
+ * first whose release matches the playing file ([subtitleMatchesFile], Spec 161 S1), else the first in list order.
+ */
+internal fun pickAddonSubtitleForLanguage(
+    subtitles: List<Subtitle>,
+    target: String,
+    playingFileName: String?,
+    allowed: (Subtitle) -> Boolean
+): Subtitle? {
+    val candidates = subtitles.filter { allowed(it) && PlayerSubtitleUtils.matchesLanguageCode(it.lang, target) }
+    return candidates.firstOrNull { subtitleMatchesFile(it.releaseName, it.releaseGroup, playingFileName) }
+        ?: candidates.firstOrNull()
+}
+
 private fun addonSubtitleIsForced(subtitle: Subtitle): Boolean {
     return listOf(subtitle.id, subtitle.url, subtitle.addonName).any {
         it.contains("forced", ignoreCase = true)
@@ -1431,6 +1455,8 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
         return
     }
     val state = _uiState.value
+    // The panel's "Matches your file" name (PlayerScreen): the file name, else the stream's (Spec 161 S1).
+    val playingFileName = currentFilename?.takeIf { it.isNotBlank() } ?: state.currentStreamName
     val preferredTargets = subtitleLanguageTargets()
     val primaryTarget = preferredTargets.firstOrNull()
 
@@ -1518,9 +1544,8 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
         // If internal match is secondary and a primary addon match exists, prefer the addon.
         if (matchedTargetPosition > 0 && addonSubtitlesLoaded) {
             val primaryTarget = targets.first()
-            val primaryAddonMatch = state.addonSubtitles.firstOrNull { subtitle ->
-                PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, primaryTarget)
-            }
+            // No forced filter here, as before Spec 161 S1; a file match still ranks first.
+            val primaryAddonMatch = pickAddonSubtitleForLanguage(state.addonSubtitles, primaryTarget, playingFileName) { true }
             if (primaryAddonMatch != null) {
                 trackSelection.autoSubtitleSelected = true
                 Log.d(
@@ -1619,9 +1644,8 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
     val addonMatch = run {
         // Try each target in priority order so primary language is preferred over secondary.
         for (target in targets) {
-            val match = state.addonSubtitles.firstOrNull { subtitle ->
-                (!useForcedSubtitles || !addonSubtitleIsForced(subtitle)) &&
-                    PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target)
+            val match = pickAddonSubtitleForLanguage(state.addonSubtitles, target, playingFileName) { subtitle ->
+                !useForcedSubtitles || !addonSubtitleIsForced(subtitle)
             }
             if (match != null) {
                 Log.d(

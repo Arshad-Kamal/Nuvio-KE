@@ -439,6 +439,117 @@ class LiveTvViewModelTest {
         verify(exactly = 1) { player.tune(match { it.key == "a1" }) }
     }
 
+    /** Four listed channels in All; the player's state follows each tune, as the real one's does. */
+    private suspend fun zapLineup(): List<Channel> {
+        val list = listOf(ch("z1"), ch("z2"), ch("z3"), ch("z4"))
+        channels.replaceSource("a", list)
+        every { player.tune(any()) } answers { tuneState.value = LiveTuneState.Tuning(firstArg(), 0, 0) }
+        return list
+    }
+
+    @Test
+    fun `a full-screen zap run tunes its first press at once and the channel it stops on after the rest`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val z1 = zapLineup().first()
+            val vm = viewModel()
+            tuneState.value = LiveTuneState.Playing(z1)
+
+            assertEquals("z2", vm.zap(+1, atRest = true))
+            verify(exactly = 1) { player.tune(match { it.key == "z2" }) }
+            advanceTimeBy(300)
+            // Within the rest: the banner moves on from z2, nothing tunes.
+            assertEquals("z3", vm.zap(+1, atRest = true))
+            assertEquals("z3", vm.focusedKey.value)
+            advanceTimeBy(300)
+            assertEquals("z4", vm.zap(+1, atRest = true))
+            advanceTimeBy(599)
+            runCurrent()
+            verify(exactly = 0) { player.tune(match { it.key == "z3" || it.key == "z4" }) }
+            advanceTimeBy(2)
+            runCurrent()
+            verify(exactly = 1) { player.tune(match { it.key == "z4" }) }
+            verify(exactly = 0) { player.tune(match { it.key == "z3" }) }
+            // Skipped channels never become the last channel.
+            assertEquals("z2", vm.previousKey.value)
+
+            // A press after the rest starts a new run: at once, from the tuned channel.
+            advanceTimeBy(1_000)
+            assertEquals("z1", vm.zap(+1, atRest = true))
+            verify(exactly = 1) { player.tune(match { it.key == "z1" }) }
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 3) { player.tune(any()) }
+            assertEquals("z1", (tuneState.value as LiveTuneState.Tuning).channel.key)
+        }
+
+    @Test
+    fun `a zap run ends without its tune when another tune or the screen leaving takes over`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val (z1, _, z3) = zapLineup()
+            val vm = viewModel()
+            tuneState.value = LiveTuneState.Playing(z1)
+
+            vm.zap(+1, atRest = true) // z2 at once
+            vm.zap(+1, atRest = true) // banner z3
+            assertTrue(vm.tuneNow(z1)) // OK on a row, Back's last channel...: the run's pending z3 is dropped
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 0) { player.tune(match { it.key == "z3" }) }
+
+            vm.zap(+1, atRest = true) // z2 at once (from z1)
+            vm.zap(+1, atRest = true) // banner z3
+            vm.stopPreview()
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 0) { player.tune(match { it.key == z3.key }) }
+
+            // Outside full screen (list CH ±, Next channel) every zap tunes at once.
+            tuneState.value = LiveTuneState.Playing(z1)
+            vm.zap(+1)
+            vm.zap(+1)
+            verify(exactly = 1) { player.tune(match { it.key == "z3" }) }
+        }
+
+    @Test
+    fun `a focus preview is no zap run, a run back to its first channel retunes nothing, retry and settle end a run`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val (z1, _, z3) = zapLineup()
+            val vm = viewModel()
+            tuneState.value = LiveTuneState.Playing(z1)
+
+            // A pending focus preview (list) is not a run: the press tunes at once, from the playing z1.
+            vm.onRowFocused(z3)
+            assertEquals("z2", vm.zap(+1, atRest = true))
+            verify(exactly = 1) { player.tune(match { it.key == "z2" }) }
+
+            // Down then Up within the rest: back on z2, already tuned, so the rest tunes nothing.
+            vm.zap(+1, atRest = true)
+            assertEquals("z2", vm.zap(-1, atRest = true))
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 1) { player.tune(any()) }
+
+            // Retry mid-run: the banner goes back to the playing channel and the run's channel never tunes.
+            vm.zap(+1, atRest = true) // z3 at once
+            assertEquals("z4", vm.zap(+1, atRest = true))
+            vm.retry()
+            assertEquals("z3", vm.focusedKey.value)
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 0) { player.tune(match { it.key == "z4" }) }
+
+            // OK or Back mid-run settles it: the banner's channel tunes at once; outside a run settling does nothing.
+            vm.zap(+1, atRest = true) // z4 at once
+            assertEquals("z1", vm.zap(+1, atRest = true))
+            vm.settleZap()
+            verify(exactly = 1) { player.tune(match { it.key == "z1" }) }
+            vm.settleZap()
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(exactly = 1) { player.tune(match { it.key == "z1" }) }
+            verify(exactly = 4) { player.tune(any()) } // z2, z3, z4, z1
+        }
+
     @Test
     fun `Back to a lost last channel and a return to a focused lost channel tune nothing`() =
         runTest(mainDispatcherRule.dispatcher) {
@@ -555,6 +666,15 @@ class LiveTvViewModelTest {
             assertEquals(listOf("Airing"), grid.row(guided.key).map { it.programme.title })
             assertTrue(grid.row(a3.key).isEmpty())
 
+            // Switching between the two grid views keeps the same layout (Spec 179).
+            vm.selectView(LiveTvView.COMPACT)
+            runCurrent()
+            assertEquals(LiveTvView.COMPACT, vm.uiState.value.view)
+            assertSame(grid, vm.uiState.value.guide)
+            vm.selectView(LiveTvView.GUIDE)
+            runCurrent()
+            assertSame(grid, vm.uiState.value.guide)
+
             // A new minute alone lays nothing out again (the ticker reads the real clock, so its value
             // may or may not differ; either way the layout is the same object).
             advanceTimeBy(61_000)
@@ -588,8 +708,12 @@ class LiveTvViewModelTest {
             runCurrent()
             assertEquals("compact", userStore.state.first().lastView)
             // List let the layout go: back in a grid it is made again.
-            assertNotSame(beforeList, vm.uiState.value.guide)
-            assertEquals(beforeList, vm.uiState.value.guide)
+            val again = vm.uiState.value.guide!!
+            assertNotSame(beforeList, again)
+            // GuideRows compare by identity (Spec 179 P217: laid out as read): the same layout, row by row.
+            assertEquals(beforeList.bounds, again.bounds)
+            assertEquals(beforeList.row(guided.key), again.row(guided.key))
+            assertEquals(beforeList.guideId(guided.key), again.guideId(guided.key))
         }
 
     @Test

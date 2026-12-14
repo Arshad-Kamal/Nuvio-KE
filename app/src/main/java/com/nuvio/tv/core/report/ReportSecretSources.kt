@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.report
 
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.builtinsources.BuiltInSources
 import com.nuvio.tv.core.network.access.AccessHeaderStore
 import com.nuvio.tv.core.tmdb.TmdbApiKeyProvider
 import com.nuvio.tv.data.local.AddonPreferences
@@ -24,10 +25,11 @@ data class ReportSecrets(val knownValues: Set<String>, val addonHosts: Map<Strin
 /**
  * Spec 116 D6 step 3's sources, raw values only (the derivation is [ReportScrub.knownValuesFrom]):
  * every profile's installed addon URLs, Live TV sources and their header guides, Xtream logins
- * (Spec 109), access headers, the TMDB user and built-in keys, and the Supabase session tokens. A new stored URL or credential in the
- * app belongs here (`app/AGENTS.md`). Not sources: MDBList, Trakt and debrid keys (stores removed,
- * `LegacyFeatureDataCleanup`), TorrServer (no stored URL). Spec 114's rating-poster template joins
- * once Spec 114 lands.
+ * (Spec 109), access headers, the TMDB user and built-in keys, the Supabase session tokens, and the
+ * built-in Usenet logins (Spec 163 F6: every profile with an account file, Usenet on or off). A new
+ * stored URL or credential in the app belongs here (`app/AGENTS.md`). Not sources: the legacy
+ * `debrid_settings` keys (removed by `LegacyFeatureDataCleanup`), TorrServer (no stored URL). Spec 114's
+ * rating-poster template joins once Spec 114 lands.
  */
 class ReportSecretSources @Inject constructor(
     private val profileDataStore: ProfileDataStore,
@@ -38,6 +40,7 @@ class ReportSecretSources @Inject constructor(
     private val accessHeaderStore: AccessHeaderStore,
     private val tmdbKeys: TmdbApiKeyProvider,
     private val auth: Auth,
+    private val builtInSources: BuiltInSources,
 ) {
 
     suspend fun read(): ReportSecrets = withContext(Dispatchers.IO) {
@@ -49,13 +52,15 @@ class ReportSecretSources @Inject constructor(
         val liveUrls = sourceStore.sources.value.flatMap { listOf(it.url) + it.headerGuides?.urls.orEmpty() }
         val sites = accessHeaderStore.snapshot()
         val session = auth.currentSessionOrNull()
+        val builtIn = builtInSources.reportSecrets()
         assemble(
             addonUrls = addonUrls,
             namedAddons = named,
             liveUrls = liveUrls,
             xtreamLogins = xtreamAccounts.all(),
             accessHosts = sites.map { it.host },
-            credentials = sites.flatMap { site -> site.headers.map { it.value } } +
+            builtInUrls = builtIn.urls,
+            credentials = builtIn.credentials + sites.flatMap { site -> site.headers.map { it.value } } +
                 listOfNotNull(
                     // Null until the key store's first read, which settles even on a failed read.
                     withTimeoutOrNull(KEY_WAIT_MS) { tmdbKeys.state.filterNotNull().first() }?.userKey,
@@ -79,6 +84,7 @@ class ReportSecretSources @Inject constructor(
             accessHosts: List<String>,
             credentials: List<String>,
             xtreamLogins: List<XtreamLogin>,
+            builtInUrls: List<String> = emptyList(),
         ): ReportSecrets {
             val addonHosts = LinkedHashMap<String, String?>()
             for ((url, name) in namedAddons) hostOf(url)?.let { addonHosts.putIfAbsent(it, name.ifBlank { null }) }
@@ -87,7 +93,7 @@ class ReportSecretSources @Inject constructor(
             // its own (Spec 109). D6 step 3 passes both as credentials.
             val logins = liveUrls.flatMap(::xtreamLogins) + xtreamLogins.flatMap { listOf(it.username, it.password) }
             val known = ReportScrub.knownValuesFrom(
-                storedUrls = addonUrls + liveUrls + accessHosts.map { "https://$it" },
+                storedUrls = addonUrls + liveUrls + builtInUrls + accessHosts.map { "https://$it" },
                 credentials = credentials.filter { it.isNotBlank() } + logins,
                 addonHosts = addonHosts.keys,
             )

@@ -31,6 +31,8 @@ import com.nuvio.tv.ui.screens.detail.MetaDetailsScreen
 import com.nuvio.tv.ui.screens.home.HomeScreen
 import com.nuvio.tv.ui.screens.addon.AddonManagerScreen
 import com.nuvio.tv.ui.screens.addon.CatalogOrderScreen
+import com.nuvio.tv.navigateToTopBarRoute
+import com.nuvio.tv.ui.screens.calendar.CalendarScreen
 import com.nuvio.tv.ui.screens.library.LibraryScreen
 import com.nuvio.tv.livetv.ui.LiveTvScreen
 import com.nuvio.tv.livetv.ui.LiveTvSourcesScreen
@@ -40,6 +42,7 @@ import com.nuvio.tv.ui.screens.player.PlayerScreen
 import com.nuvio.tv.ui.screens.player.playerBackRoute
 import com.nuvio.tv.ui.screens.player.playerRestoredAfterProcessDeath
 import com.nuvio.tv.core.player.PlaceholderStreamPolicy.runtimeMinutesFromProgress
+import com.nuvio.tv.domain.model.hasPlayableStreamTarget
 import com.nuvio.tv.ui.screens.search.DiscoverScreen
 import com.nuvio.tv.ui.screens.search.SearchScreen
 import com.nuvio.tv.ui.screens.settings.DpadComboSetupMode
@@ -154,16 +157,16 @@ fun NuvioNavHost(
                     )
                 },
                 onContinueWatchingClick = { item ->
-                    navController.navigate(continueWatchingStreamRoute(item))
+                    navController.navigate(continueWatchingClickRoute(item))
                 },
                 onContinueWatchingStartFromBeginning = { item ->
                     navController.navigate(
-                        continueWatchingStreamRoute(item, startFromBeginning = true)
+                        continueWatchingClickRoute(item, startFromBeginning = true)
                     )
                 },
                 onContinueWatchingPlayManually = { item ->
                     navController.navigate(
-                        continueWatchingStreamRoute(item, manualSelection = true)
+                        continueWatchingClickRoute(item, manualSelection = true)
                     )
                 },
                 onNavigateToFolderDetail = { collectionId, folderId ->
@@ -296,7 +299,12 @@ fun NuvioNavHost(
             arguments = listOf(
                 navArgument("videoId") { type = NavType.StringType },
                 navArgument("contentType") { type = NavType.StringType },
-                navArgument("title") { type = NavType.StringType },
+                // Nullable: a title that is literally "null" parses to null and a non-null arg then matches no
+                // route (Navigation 2.8.9 StringType.parseValue + NavArgument.verify; upstream NM 1a5a5eadf, Sentry S5).
+                navArgument("title") {
+                    type = NavType.StringType
+                    nullable = true
+                },
                 optionalStringArg("poster"),
                 optionalStringArg("backdrop"),
                 optionalStringArg("logo"),
@@ -386,7 +394,11 @@ fun NuvioNavHost(
             route = Screen.Player.route,
             arguments = listOf(
                 navArgument("streamUrl") { type = NavType.StringType },
-                navArgument("title") { type = NavType.StringType },
+                // Nullable for the reason on the Stream route's title.
+                navArgument("title") {
+                    type = NavType.StringType
+                    nullable = true
+                },
                 optionalStringArg("streamName"),
                 optionalStringArg("year"),
                 optionalStringArg("headers"),
@@ -421,8 +433,9 @@ fun NuvioNavHost(
             )
         ) { backStackEntry ->
             // Spec 113 D1 (F3): a player Android restored after killing the app never starts (its
-            // route names the launch episode and stream); leave for the title's Details, else the
-            // screen below. PlayerScreen is not composed, so no PlayerViewModel and no playback.
+            // route names the launch episode and stream); leave for the title's Details (on the episode
+            // playing when it died, Spec 164 P5), else the screen below. PlayerScreen is not composed, so
+            // no PlayerViewModel and no playback.
             val restoredAfterProcessDeath = remember(backStackEntry) {
                 playerRestoredAfterProcessDeath(
                     launchStartedAtMs = backStackEntry.arguments?.getString("launchStartedAtMs")?.toLongOrNull(),
@@ -440,11 +453,17 @@ fun NuvioNavHost(
                     val args = backStackEntry.arguments
                     val contentId = args?.getString("contentId").orEmpty()
                     if (contentId.isNotBlank()) {
+                        val (focusSeason, focusEpisode) = restoredPlayerFocus(
+                            launchSeason = args?.getString("season")?.toIntOrNull(),
+                            launchEpisode = args?.getString("episode")?.toIntOrNull(),
+                            playingSeason = backStackEntry.savedStateHandle[PLAYING_SEASON_KEY],
+                            playingEpisode = backStackEntry.savedStateHandle[PLAYING_EPISODE_KEY]
+                        )
                         navController.returnToDetailFromPlayer(
                             contentId = contentId,
                             contentType = args?.getString("contentType").orEmpty(),
-                            focusSeason = args?.getString("season")?.toIntOrNull(),
-                            focusEpisode = args?.getString("episode")?.toIntOrNull(),
+                            focusSeason = focusSeason,
+                            focusEpisode = focusEpisode,
                             returnToHomeOnBack = args?.getString("returnToHomeOnBack")?.toBooleanStrictOrNull() == true,
                             heroBackdropUrl = args?.getString("backdrop")
                         )
@@ -455,6 +474,10 @@ fun NuvioNavHost(
                 return@composable
             }
             PlayerScreen(
+                onPlayingEpisodeChanged = { season, episode ->
+                    backStackEntry.savedStateHandle[PLAYING_SEASON_KEY] = season
+                    backStackEntry.savedStateHandle[PLAYING_EPISODE_KEY] = episode
+                },
                 // Pushed over the film: the scaffold hides the top bar there, so Back returns here.
                 onOpenNetworkSettings = if (settingsLocked) null else {
                     { navController.openSettingsAt(SettingsEntry.NETWORK) { navigate(Screen.Settings.route) } }
@@ -773,6 +796,25 @@ fun NuvioNavHost(
             )
         }
 
+        composable(Screen.Calendar.route) {
+            CalendarScreen(
+                onNavigateToDetail = { contentId, season, episode, backdropUrl ->
+                    navController.navigate(
+                        Screen.Detail.createRoute(
+                            itemId = contentId,
+                            itemType = "series",
+                            returnFocusSeason = season,
+                            returnFocusEpisode = episode,
+                            heroBackdropUrl = backdropUrl
+                        )
+                    )
+                },
+                onOpenLibrary = {
+                    navigateToTopBarRoute(navController, Screen.Library.route)
+                }
+            )
+        }
+
         composable(Screen.Settings.route) { backStackEntry ->
             val settingsEntry by backStackEntry.savedStateHandle
                 .getStateFlow<String?>(Screen.Settings.ENTRY_KEY, null)
@@ -1000,6 +1042,23 @@ private fun rememberWhenUncapped(
     }
 }
 
+/** The player entry's saved episode playing now (Spec 164 P5), read by the Spec 113 D1 restore gate. */
+private const val PLAYING_SEASON_KEY = "playingSeason"
+private const val PLAYING_EPISODE_KEY = "playingEpisode"
+
+/**
+ * Spec 164 P5 (Arshad 404603cb): the Details focus for a player restored after process death. The episode playing
+ * when the process died (switched in place) wins over the launch episode; with none saved (a movie, or a route saved
+ * before this), the launch's.
+ */
+internal fun restoredPlayerFocus(
+    launchSeason: Int?,
+    launchEpisode: Int?,
+    playingSeason: Int?,
+    playingEpisode: Int?
+): Pair<Int?, Int?> =
+    if (playingEpisode != null) playingSeason to playingEpisode else launchSeason to launchEpisode
+
 /** Optional route argument: nullable String, absent = [default]. */
 private fun optionalStringArg(name: String, default: String? = null): NamedNavArgument = navArgument(name) {
     type = NavType.StringType
@@ -1097,6 +1156,31 @@ private fun NavHostController.returnToDetailFromPlayer(
             launchSingleTop = true
         }
     }
+}
+
+/**
+ * Navigation route for a Continue Watching card click. A calendar premiere (or any Next Up item
+ * without an addon `videoId`) opens [Screen.Detail] instead of [Screen.Stream] (Spec 175 C1.5).
+ */
+internal fun continueWatchingClickRoute(
+    item: ContinueWatchingItem,
+    manualSelection: Boolean = false,
+    startFromBeginning: Boolean = false
+): String {
+    if (item is ContinueWatchingItem.NextUp && !item.info.hasPlayableStreamTarget()) {
+        // There is nothing to play for an unaired premiere, so options-menu actions land on Detail.
+        return Screen.Detail.createRoute(
+            itemId = item.info.contentId,
+            itemType = item.info.contentType,
+            returnFocusSeason = item.info.season,
+            returnFocusEpisode = item.info.episode
+        )
+    }
+    return continueWatchingStreamRoute(
+        item = item,
+        manualSelection = manualSelection,
+        startFromBeginning = startFromBeginning
+    )
 }
 
 /**

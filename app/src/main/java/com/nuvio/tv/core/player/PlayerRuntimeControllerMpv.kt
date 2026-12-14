@@ -4,10 +4,12 @@ import com.nuvio.tv.core.util.safeHost
 import android.util.Log
 import androidx.media3.exoplayer.SeekParameters
 import com.nuvio.tv.data.local.InternalPlayerEngine
-import com.nuvio.tv.data.local.UserSubtitleFontStore
+import com.nuvio.tv.data.local.BuiltInSubtitleFont
+import com.nuvio.tv.data.local.subtitleFontFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -159,12 +161,14 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
 }
 
 /**
- * Spec 132: the profile's chosen font for the core setMedia starts next (D2: mpv loads fonts at
+ * Spec 132 (+ Spec 172 S1 built-ins): the profile's chosen font for the core setMedia starts next (D2: mpv loads fonts at
  * start). The family is the one stored with the choice (always written with the id).
  */
 private fun PlayerRuntimeController.applyMpvSubtitleFont(view: NuvioMpvSurfaceView) {
     val style = _uiState.value.subtitleStyle
-    view.applySubtitleFont(style.fontId?.let { UserSubtitleFontStore.fileOf(context.filesDir, it) }, style.fontName)
+    // A built-in font's family comes from the app, not the stored copy, so it can never drift from the file.
+    val family = BuiltInSubtitleFont.byId(style.fontId)?.family ?: style.fontName
+    view.applySubtitleFont(subtitleFontFile(context, style.fontId), family)
 }
 
 /**
@@ -219,16 +223,17 @@ internal fun PlayerRuntimeController.pauseForLifecycle() {
     shouldEnforceAutoplayOnFirstReady = false
 
     if (isUsingMpvEngine()) {
+        val wasPlaying = isPlaybackCurrentlyPlaying()
         mpvView?.setPaused(true)
         stopWatchProgressSaving()
+        // Spec 164 P5 (A8 N6-2): the process may be killed while backgrounded. As Exo (onIsPlayingChanged), only a
+        // pause of a playing player saves; every other mpv pause (user, still-watching) saved its position.
+        if (wasPlaying) saveWatchProgress()
         stopProgressUpdates()
         _uiState.update { it.copy(isPlaying = false) }
         return
     }
     _exoPlayer?.let { player ->
-        // Disable automatic audio focus handling so ExoPlayer can't
-        // re-acquire focus and set playWhenReady=true behind our back.
-        player.setAudioAttributes(player.audioAttributes, false)
         player.playWhenReady = false
         player.pause()
     }
@@ -268,9 +273,6 @@ internal fun PlayerRuntimeController.resumeForLifecycle() {
     if (player != null && !isUsingMpvEngine()) {
         // Spec 85 G2: a track trigger the background held back (the hop rebuilds the player).
         if (maybeHopToMpvHeldInBackground()) return
-        // Restore automatic audio focus handling that was disabled in pauseForLifecycle().
-        player.setAudioAttributes(player.audioAttributes, true)
-
         // Re-create the MediaSession so media controls work in the foreground.
         if (currentMediaSession == null) {
             try {
@@ -294,7 +296,8 @@ internal fun PlayerRuntimeController.updateMpvAvailableTracks() {
     mpvTrackRefreshInProgress = true
     mpvTrackRefreshJob = scope.launch {
         try {
-            val snapshot = view.readTrackSnapshot()
+            // Spec 184 (P3): read on the mpv worker; null once the core is released.
+            val snapshot = view.refreshTrackSnapshot() ?: return@launch
             if (!isUsingMpvEngine() || mpvView !== view || currentStreamUrl != streamUrlAtRefresh) return@launch
             applyMpvTrackSnapshot(snapshot)
             tryAutoSelectPreferredSubtitleFromAvailableTracks()
@@ -303,7 +306,9 @@ internal fun PlayerRuntimeController.updateMpvAvailableTracks() {
         } catch (error: Throwable) {
             Log.w(PlayerRuntimeController.TAG, "Failed to refresh MPV track snapshot: ${error.message}")
         } finally {
-            mpvTrackRefreshInProgress = false
+            // Spec 184: a cancelled refresh (releasePlayer cleared the flag itself) can resume after the next
+            // stream's refresh set it; only a refresh that ran to its end clears it.
+            if (isActive) mpvTrackRefreshInProgress = false
         }
     }
 }
@@ -439,7 +444,10 @@ internal fun PlayerRuntimeController.applyPendingMpvSeekIfNeeded(
 
     val target = when {
         savedResume != null && durationMs > 0L -> {
-            rewindSavedStart(savedResume.resolveResumePosition(durationMs).coerceAtLeast(0L))
+            PlayerStartPosition.withinTheFile(
+                rewindSavedStart(savedResume.resolveResumePosition(durationMs).coerceAtLeast(0L)),
+                durationMs
+            )
         }
         savedResume != null -> {
             val requiresDurationForPercentResume = savedResume.progressPercent != null &&
@@ -471,9 +479,7 @@ internal fun PlayerRuntimeController.applyPendingMpvSeekIfNeeded(
     val canSeekNow = durationMs > 0L || currentPositionMs > 0L || hasRenderedFirstFrame
     if (!canSeekNow) return
 
-    view.seekToMs(target)
-    view.setSubtitleDelayMs(state.subtitleDelayMs)
-    view.setAudioDelayMs(state.audioDelayMs)
+    view.seekToMs(target, subtitleDelayMs = state.subtitleDelayMs, audioDelayMs = state.audioDelayMs)
     if (state.pendingSeekPosition != target) {
         _uiState.update { it.copy(pendingSeekPosition = target) }
     }
@@ -532,12 +538,12 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
     seekParameters: SeekParameters = SeekParameters.CLOSEST_SYNC
 ) {
     if (isUsingMpvEngine()) {
-        mpvView?.let { view ->
-            view.seekToMs(positionMs)
-            // Keep subtitle/audio delay sticky during FF/RW seeks.
-            view.setSubtitleDelayMs(_uiState.value.subtitleDelayMs)
-            view.setAudioDelayMs(_uiState.value.audioDelayMs)
-        }
+        // Keep subtitle/audio delay sticky during FF/RW seeks.
+        mpvView?.seekToMs(
+            positionMs,
+            subtitleDelayMs = _uiState.value.subtitleDelayMs,
+            audioDelayMs = _uiState.value.audioDelayMs
+        )
     } else {
         // Spec 57 D2: a seek before the prime frame moves the target instead of entering the cold codec mid-file.
         if (startPrimeTargetMs != null) {
@@ -605,6 +611,8 @@ internal fun PlayerRuntimeController.pauseForStillWatchingPrompt() {
     if (isUsingMpvEngine()) {
         stopProgressUpdates()
         stopWatchProgressSaving()
+        // Spec 164 P5 (A8 N6-2): as Exo's pause; the viewer has likely walked away and the process may be killed.
+        saveWatchProgress()
     }
 }
 
@@ -615,6 +623,8 @@ internal fun PlayerRuntimeController.keepMpvPlayingIfNeeded(wasPlaying: Boolean)
         repeat(6) {
             if (!isUsingMpvEngine()) return@launch
             val view = mpvView ?: return@launch
+            view.refreshState() // Spec 184: fresh reads, off the main thread
+            if (!isUsingMpvEngine() || mpvView !== view || !view.isCoreAlive() || userPausedManually) return@launch
             val pausedByCache = view.isPausedForCacheNow()
             val coreIdle = view.isCoreIdleNow()
             if (view.isPlayingNow() && !pausedByCache && !coreIdle) {

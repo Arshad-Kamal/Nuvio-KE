@@ -166,7 +166,7 @@ internal fun LiveTvScheduleColumn(
                     accent = { live.accent }
                 )
                 Text(
-                    text = schedule.row.channel.shownName,
+                    text = schedule.row.shownName,
                     style = NuvioTheme.textStyles.osdTitle,
                     color = NuvioPrimitives.white,
                     maxLines = 1,

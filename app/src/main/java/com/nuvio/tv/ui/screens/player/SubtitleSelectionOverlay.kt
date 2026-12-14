@@ -21,10 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,8 +42,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,12 +53,18 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.PlayerEvent
+import com.nuvio.tv.core.player.OUTLINE_WIDTH_MAX
+import com.nuvio.tv.core.player.OUTLINE_WIDTH_MIN
 import com.nuvio.tv.core.player.PlayerSubtitleUtils
 import com.nuvio.tv.core.player.TrackInfo
+import com.nuvio.tv.core.player.UserSubtitleTypefaces
 import com.nuvio.tv.core.player.addonSubtitleKey
+import com.nuvio.tv.data.local.BuiltInSubtitleFont
 import com.nuvio.tv.data.local.SUBTITLE_LANGUAGE_FORCED
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
+import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
+import com.nuvio.tv.data.local.UserSubtitleFont
 import com.nuvio.tv.data.mapper.dropFileExtension
 import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.ui.components.PanelActionRow
@@ -64,6 +74,14 @@ import com.nuvio.tv.ui.components.PanelSegments
 import com.nuvio.tv.ui.components.PanelStepperRow
 import com.nuvio.tv.ui.components.PanelToggle
 import com.nuvio.tv.ui.components.PlayerPanelRow
+import com.nuvio.tv.ui.screens.settings.SUBTITLE_MIN_OPACITY
+import com.nuvio.tv.ui.screens.settings.SubtitleColorTarget
+import com.nuvio.tv.ui.screens.settings.subtitleFontChoice
+import com.nuvio.tv.ui.screens.settings.subtitleFontLabel
+import com.nuvio.tv.ui.screens.settings.subtitleColorWithOpacity
+import com.nuvio.tv.ui.screens.settings.subtitleOpacityPercent
+import com.nuvio.tv.ui.screens.settings.subtitlePickSwatch
+import com.nuvio.tv.ui.screens.settings.subtitleSwatchFor
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
 import kotlin.math.roundToInt
@@ -79,7 +97,8 @@ private const val SubtitleOffsetStep = 5
 private val OverlayTextColors = listOf(
     Color.White,
     Color(0xFFD9D9D9),
-    Color(0xFFFFD700),
+    // Settings' Yellow, the High contrast preset's text, so that preset's dot rings (Spec 172 S2 review).
+    Color(SubtitleColorTarget.TEXT.swatches.first { it.name == R.string.sub_colour_yellow }.argb),
     Color(0xFF00E5FF),
     Color(0xFFFF5C5C),
     Color(0xFF00FF88)
@@ -122,7 +141,9 @@ internal fun SubtitleSelectionOverlay(
     /** Spec 97 X6 H3: addon subtitles show no source name ("Built in" stays). */
     hideSourceNames: Boolean = false,
     /** Spec 108: addonSubtitleKey AutoSync retimed (PlayerUiState.autoSyncedSubtitleKey); its selected row gets the chip. */
-    autoSyncedSubtitleKey: String? = null
+    autoSyncedSubtitleKey: String? = null,
+    /** Spec 172 S3: the phone-sent fonts (Spec 132) the Font row steps through after the built-ins; null until read. */
+    userSubtitleFonts: List<UserSubtitleFont>? = null
 ) {
     val noneLabel = stringResource(R.string.subtitle_none)
     val unknownLabel = stringResource(R.string.subtitle_language_unknown)
@@ -178,19 +199,11 @@ internal fun SubtitleSelectionOverlay(
                     forcedLabel = forcedLabel,
                     defaultLabel = defaultLabel,
                     sdhLabel = sdhLabel,
+                    unknownLabel = unknownLabel,
                     playingFileName = playingFileName,
                     hideSourceNames = hideSourceNames
                 ).map { item ->
-                    // Flat list needs the language on every row (the drill-down implied
-                    // it); keep the track's own name only when it adds information.
-                    val variant = item.title.takeIf { title ->
-                        title.isNotBlank() &&
-                            !title.equals(language.label, ignoreCase = true) &&
-                            !title.equals(language.key, ignoreCase = true)
-                    }
-                    item.copy(
-                        title = if (variant != null) "${language.label} $variant" else language.label
-                    )
+                    item.copy(title = flatSubtitleTitle(language.label, language.key, item.title))
                 }
             }
     }
@@ -261,7 +274,9 @@ internal fun SubtitleSelectionOverlay(
                 delayFocusRequester = delayFocusRequester,
                 onEvent = onEvent,
                 isStyleDisabledByLibass = isStyleDisabledByLibass,
-                isOwnSsaStyle = isOwnSsaStyle
+                isOwnSsaStyle = isOwnSsaStyle,
+                isUsingMpv = isUsingMpv,
+                userSubtitleFonts = userSubtitleFonts
             )
         } else {
             LazyColumn(
@@ -361,9 +376,10 @@ private fun AutoSyncedChip(focused: Boolean) {
 }
 
 /**
- * Style view (stage 7), one control per line: Delay (opens the delay strip), Font Size, Bold,
- * Text Color, Text Opacity, Text edge (outline colours on its line, the edge segments under it),
- * Bottom Offset, Reset Defaults. A control that does not apply dims and leaves focus (Reset dims to
+ * Style view (stage 7), one control per line: Delay (opens the delay strip), Preset (Spec 172 S2), Font Size,
+ * Font (Spec 172 S3), Bold, Text Color, Text Opacity, Background with its Opacity line (Spec 172 S3), Text edge
+ * (outline colours on its line, the edge segments under it), Width (outline, Spec 172 S4), Bottom Offset, Reset
+ * Defaults. A control that does not apply dims and leaves focus (Reset dims to
  * PanelActionRow's own .45). [isEditingHdrStyle] (Spec 62 H2c, sandbox spec-62-h2-hdr-subtitles
  * stage 5): Text Color and Text Opacity read "(HDR)" and set the HDR colour, and Brightness (HDR)
  * follows Text Opacity; the rest stays shared.
@@ -376,7 +392,9 @@ private fun SubtitleStyleContent(
     delayFocusRequester: FocusRequester,
     onEvent: (PlayerEvent) -> Unit,
     isStyleDisabledByLibass: Boolean,
-    isOwnSsaStyle: Boolean
+    isOwnSsaStyle: Boolean,
+    isUsingMpv: Boolean,
+    userSubtitleFonts: List<UserSubtitleFont>?
 ) {
     // Upstream 0.9.0 (68e943f77/e96a94748): libass and MPV render ASS/SSA styling themselves,
     // so every style control is inert for those tracks.
@@ -396,6 +414,12 @@ private fun SubtitleStyleContent(
     val brightnessPlus = remember { FocusRequester() }
     val offsetMinus = remember { FocusRequester() }
     val offsetPlus = remember { FocusRequester() }
+    val fontPrevious = remember { FocusRequester() }
+    val fontNext = remember { FocusRequester() }
+    val backgroundMinus = remember { FocusRequester() }
+    val backgroundPlus = remember { FocusRequester() }
+    val outlineMinus = remember { FocusRequester() }
+    val outlinePlus = remember { FocusRequester() }
 
     Column(
         modifier = Modifier
@@ -429,6 +453,21 @@ private fun SubtitleStyleContent(
                 )
             }
         }
+        // Spec 172 S2 (stage player): one press sets a whole look; marks the preset the style still matches.
+        // Presets leave the HDR style alone, so the view editing it offers none (its colour would never match).
+        val presets = SubtitleStylePreset.entries
+        PanelAdjustRow(
+            label = stringResource(R.string.sub_preset),
+            helper = stringResource(R.string.sub_preset_not_hdr).takeIf { isEditingHdrStyle },
+            below = {
+                PanelSegments(
+                    options = presets.map { subtitlePresetLabel(it) },
+                    selectedIndex = if (isEditingHdrStyle) -1 else presets.indexOf(SubtitleStylePreset.matching(subtitleStyle)),
+                    enabled = sizeColorEnabled && !isEditingHdrStyle,
+                    onSelect = { onEvent(PlayerEvent.OnSetSubtitlePreset(presets[it])) }
+                )
+            }
+        ) {}
         PanelStepperRow(
             label = stringResource(R.string.subtitle_style_font_size),
             value = "${subtitleStyle.size}%",
@@ -439,6 +478,15 @@ private fun SubtitleStyleContent(
             plusFocusRequester = sizePlus,
             onDecrease = { onEvent(PlayerEvent.OnSetSubtitleSize(subtitleStyle.size - SubtitleSizeStepPercent)) },
             onIncrease = { onEvent(PlayerEvent.OnSetSubtitleSize(subtitleStyle.size + SubtitleSizeStepPercent)) }
+        )
+        SubtitleFontStepper(
+            subtitleStyle = subtitleStyle,
+            userSubtitleFonts = userSubtitleFonts,
+            enabled = styleEnabled,
+            isUsingMpv = isUsingMpv,
+            previousFocusRequester = fontPrevious,
+            nextFocusRequester = fontNext,
+            onEvent = onEvent
         )
         PanelAdjustRow(label = stringResource(R.string.subtitle_style_bold)) {
             PanelToggle(
@@ -513,6 +561,13 @@ private fun SubtitleStyleContent(
                 }
             )
         }
+        SubtitleBackgroundRows(
+            backgroundColor = subtitleStyle.backgroundColor,
+            enabled = sizeColorEnabled,
+            minusFocusRequester = backgroundMinus,
+            plusFocusRequester = backgroundPlus,
+            onEvent = onEvent
+        )
         PanelAdjustRow(
             label = stringResource(R.string.subtitle_edge_style),
             below = {
@@ -533,6 +588,24 @@ private fun SubtitleStyleContent(
                 onSelect = { onEvent(PlayerEvent.OnSetSubtitleOutlineColor(it)) }
             )
         }
+        // Spec 172 S4 (D6, stage player-outline): the outline width under the edge chips, dimmed unless Outline.
+        // mpv redraws at once; ExoPlayer from the next cue (embedded tracks) or tick (addon subtitles).
+        val outlineWidth = subtitleStyle.outlineWidth.coerceIn(OUTLINE_WIDTH_MIN, OUTLINE_WIDTH_MAX)
+        fun stepOutline(delta: Int, other: FocusRequester) =
+            stepHandingFocusAtEnds(outlineWidth + delta, OUTLINE_WIDTH_MIN, OUTLINE_WIDTH_MAX, other) {
+                onEvent(PlayerEvent.OnSetSubtitleOutlineWidth(it))
+            }
+        PanelStepperRow(
+            label = stringResource(R.string.subtitle_style_outline_width),
+            value = outlineWidth.toString(),
+            enabled = styleEnabled && subtitleStyle.edgeStyle == SubtitleEdgeStyle.OUTLINE,
+            canDecrease = outlineWidth > OUTLINE_WIDTH_MIN,
+            canIncrease = outlineWidth < OUTLINE_WIDTH_MAX,
+            minusFocusRequester = outlineMinus,
+            plusFocusRequester = outlinePlus,
+            onDecrease = { stepOutline(-1, outlinePlus) },
+            onIncrease = { stepOutline(1, outlineMinus) }
+        )
         PanelStepperRow(
             label = stringResource(R.string.subtitle_style_bottom_offset),
             value = subtitleStyle.verticalOffset.toString(),
@@ -557,6 +630,158 @@ private fun SubtitleStyleContent(
                 .focusProperties { canFocus = styleEnabled }
         )
     }
+}
+
+/** One Font row step (Spec 172 S3): [id] null = Default; [name] what the row shows (null = Default); [family] for mpv. */
+internal data class SubtitleFontStep(val id: String?, val name: String?, val family: String?)
+
+/** The Font row's order (sandbox spec-172-subtitle-style stage player): Default, the built-ins, then the user's fonts. */
+internal fun subtitleFontSteps(userFonts: List<UserSubtitleFont>?): List<SubtitleFontStep> =
+    listOf(SubtitleFontStep(null, null, null)) +
+        BuiltInSubtitleFont.entries.map { SubtitleFontStep(it.id, it.label, it.family) } +
+        userFonts.orEmpty().map { SubtitleFontStep(it.id, it.family, it.family) }
+
+/**
+ * Spec 172 S3 Font row (stages player, player-mpv): ‹ name ›, the name drawn in its font. Steps stop at the
+ * ends (focus moves to the other arrow there). A stored font not on the list (a removed file, or the fonts not read
+ * yet) reads as Settings shows it and steps from Default. ExoPlayer redraws at once; mpv loads fonts only when a
+ * video starts (Spec 132 D2), which the line under the row says.
+ */
+@Composable
+private fun SubtitleFontStepper(
+    subtitleStyle: SubtitleStyleSettings,
+    userSubtitleFonts: List<UserSubtitleFont>?,
+    enabled: Boolean,
+    isUsingMpv: Boolean,
+    previousFocusRequester: FocusRequester,
+    nextFocusRequester: FocusRequester,
+    onEvent: (PlayerEvent) -> Unit
+) {
+    val context = LocalContext.current
+    val steps = remember(userSubtitleFonts) { subtitleFontSteps(userSubtitleFonts) }
+    val index = steps.indexOfFirst { it.id == subtitleStyle.fontId }
+    val name = subtitleFontLabel(subtitleFontChoice(subtitleStyle.fontId, userSubtitleFonts), subtitleStyle)
+    // The same cached load ExoPlayer draws the cue with (main thread, once per file).
+    val typeface = remember(subtitleStyle.fontId) {
+        UserSubtitleTypefaces.forStyle(context, subtitleStyle.fontId, isBold = false)
+    }
+    val tokens = NuvioTheme.marquee.playerPanel
+    val baseStyle = NuvioTheme.textStyles.osdTime.copy(
+        fontSize = tokens.fontValueSize,
+        lineHeight = tokens.fontValueLineHeight,
+        fontFeatureSettings = null
+    )
+    val position = index.coerceAtLeast(0)
+    fun stepTo(next: Int) {
+        val step = steps[next]
+        onEvent(PlayerEvent.OnSetSubtitleFont(step.id, step.family))
+    }
+    PanelStepperRow(
+        label = stringResource(R.string.sub_font),
+        value = name,
+        enabled = enabled,
+        canDecrease = position > 0,
+        canIncrease = position < steps.lastIndex,
+        minusFocusRequester = previousFocusRequester,
+        plusFocusRequester = nextFocusRequester,
+        decreaseIcon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+        increaseIcon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        valueStyle = typeface?.let { baseStyle.copy(fontFamily = FontFamily(it)) } ?: baseStyle,
+        valueMinWidth = tokens.fontValueMinWidth,
+        valueMaxWidth = tokens.fontValueMaxWidth,
+        // A stepper at its end leaves focus: hand it to the other one first.
+        onDecrease = {
+            val next = position - 1
+            if (next < 0) return@PanelStepperRow
+            if (next == 0) runCatching { nextFocusRequester.requestFocus() }
+            stepTo(next)
+        },
+        onIncrease = {
+            val next = position + 1
+            if (next > steps.lastIndex) return@PanelStepperRow
+            if (next == steps.lastIndex) runCatching { previousFocusRequester.requestFocus() }
+            stepTo(next)
+        },
+        below = if (isUsingMpv) {
+            { SubtitleMpvFontNote() }
+        } else {
+            null
+        }
+    )
+}
+
+/** Stage player-mpv: the info line under the Font row while mpv plays. */
+@Composable
+private fun SubtitleMpvFontNote() {
+    val tint = NuvioTheme.marquee.settings.infoIconTint
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(13.dp)
+        )
+        Text(text = stringResource(R.string.sub_font_mpv_next_video), style = NuvioTheme.textStyles.panelHelper, color = tint)
+    }
+}
+
+/**
+ * Spec 172 S3 Background row (stage player-bg): Settings' four background colours as dots (None first), then an
+ * Opacity line in 10 % steps from [SUBTITLE_MIN_OPACITY] to 100, dimmed while the colour is None. A dot keeps the
+ * current opacity ([subtitlePickSwatch]); both engines redraw at once.
+ */
+@Composable
+private fun SubtitleBackgroundRows(
+    backgroundColor: Int,
+    enabled: Boolean,
+    minusFocusRequester: FocusRequester,
+    plusFocusRequester: FocusRequester,
+    onEvent: (PlayerEvent) -> Unit
+) {
+    val swatches = SubtitleColorTarget.BACKGROUND.swatches
+    val opacity = subtitleOpacityPercent(backgroundColor)
+    val hasBox = opacity > 0
+    fun step(delta: Int, other: FocusRequester) =
+        stepHandingFocusAtEnds(opacity + delta * SubtitleOpacityStepPercent, SUBTITLE_MIN_OPACITY, 100, other) {
+            onEvent(PlayerEvent.OnSetSubtitleBackgroundColor(subtitleColorWithOpacity(backgroundColor, it)))
+        }
+    PanelAdjustRow(label = stringResource(R.string.sub_background)) {
+        PanelColorDots(
+            colors = swatches.map { Color(it.argb) },
+            selectedArgb = subtitleSwatchFor(backgroundColor, swatches)?.argb,
+            enabled = enabled,
+            onSelect = { argb ->
+                swatches.firstOrNull { it.argb == argb }?.let { swatch ->
+                    onEvent(PlayerEvent.OnSetSubtitleBackgroundColor(subtitlePickSwatch(swatch, backgroundColor)))
+                }
+            }
+        )
+    }
+    PanelStepperRow(
+        label = stringResource(R.string.sub_opacity),
+        // Stage player-outline: a dash while None (no box, so no opacity).
+        value = if (hasBox) "$opacity%" else "\u2013",
+        enabled = enabled && hasBox,
+        canDecrease = opacity > SUBTITLE_MIN_OPACITY,
+        canIncrease = opacity < 100,
+        minusFocusRequester = minusFocusRequester,
+        plusFocusRequester = plusFocusRequester,
+        secondary = true,
+        onDecrease = { step(-1, plusFocusRequester) },
+        onIncrease = { step(1, minusFocusRequester) }
+    )
+}
+
+/**
+ * A clamped stepper's press: [next] clamped to [min]..[max] goes to [emit]; a step to an end first hands focus to
+ * [other] (the button at the end leaves focus, PanelStepperRow).
+ */
+private fun stepHandingFocusAtEnds(next: Int, min: Int, max: Int, other: FocusRequester, emit: (Int) -> Unit) {
+    val value = next.coerceIn(min, max)
+    if (value == min || value == max) runCatching { other.requestFocus() }
+    emit(value)
 }
 
 /** Stage 7's Delay line: label, value and a chevron; the whole row opens the delay strip. */
@@ -714,20 +939,20 @@ private fun buildSubtitleOptionRailItems(
     forcedLabel: String,
     defaultLabel: String,
     sdhLabel: String,
+    unknownLabel: String,
     playingFileName: String?,
     hideSourceNames: Boolean
 ): List<SubtitleOptionRailItem> {
-    val addonOrderMap = installedAddonOrder.withIndex().associate { (index, name) -> name to index }
     val internalItems = internalTracks
         .filter { normalizeOverlayLanguageKeyForTrack(it) == selectedLanguageKey }
         .map { track ->
             SubtitleOptionRailItem(
                 id = "internal:${track.index}",
                 kind = SubtitleOptionKind.INTERNAL,
-                title = track.name,
+                title = internalSubtitleTitle(track, selectedLanguageKey, unknownLabel),
                 sourceLabel = builtInLabel,
                 meta = listOfNotNull(
-                    track.codec,
+                    subtitleFormatName(track.codec),
                     forcedLabel.takeIf { track.isForced },
                     defaultLabel.takeIf { track.isDefault }
                 ).joinToString(" · ").ifBlank { null },
@@ -736,26 +961,17 @@ private fun buildSubtitleOptionRailItems(
             )
         }
 
-    val addonItems = addonSubtitles
-        .withIndex()
-        .filter { (_, subtitle) -> normalizeOverlayLanguageKey(subtitle.lang) == selectedLanguageKey }
-        .sortedWith(
-            compareBy(
-                { (index, subtitle) -> addonOrderMap[subtitle.addonName] ?: Int.MAX_VALUE },
-                { (index, _) -> index }
-            )
-        )
-        .distinctBy { (_, subtitle) -> addonSubtitleOptionId(subtitle) }
-        .map { (_, subtitle) ->
-            val optionId = addonSubtitleOptionId(subtitle)
+    val languageAddonSubtitles = addonSubtitles.filter { normalizeOverlayLanguageKey(it.lang) == selectedLanguageKey }
+    val addonItems = panelAddonSubtitleOrder(languageAddonSubtitles, installedAddonOrder, playingFileName)
+        .map { (subtitle, matchesFile) ->
             SubtitleOptionRailItem(
-                id = optionId,
+                id = addonSubtitleOptionId(subtitle),
                 kind = SubtitleOptionKind.ADDON,
-                title = Subtitle.languageCodeToName(PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang)),
+                title = addonSubtitleTitle(subtitle),
                 sourceLabel = if (hideSourceNames) "" else subtitle.addonName,
                 meta = subtitle.releaseName,
                 addonSubtitle = subtitle,
-                matchesFile = subtitleMatchesFile(subtitle.releaseName, subtitle.releaseGroup, playingFileName)
+                matchesFile = matchesFile
             )
         }
 
@@ -804,6 +1020,18 @@ private fun selectedSubtitleOptionId(
     return null
 }
 
+/** MPV reports decoder names; show the format name the ExoPlayer list uses. */
+internal fun subtitleFormatName(codec: String?): String? {
+    val name = codec?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when (name.lowercase(java.util.Locale.US)) {
+        "ass", "ssa" -> "ASS"
+        "hdmv_pgs_subtitle", "pgssub" -> "PGS"
+        "dvd_subtitle", "dvdsub" -> "VobSub"
+        "dvb_subtitle", "dvbsub" -> "DVB"
+        else -> name
+    }
+}
+
 private fun addonSubtitleOptionId(subtitle: Subtitle): String {
     return "addon:${subtitle.addonName}:${subtitle.id}:${subtitle.url}"
 }
@@ -840,6 +1068,38 @@ private fun normalizeOverlayLanguageKeyForTrack(track: TrackInfo): String {
     }
 }
 
+/**
+ * A built-in track's title: its own label, else its language's name (mpv names an untitled track by its
+ * raw code, "pol"), else [unknownLabel]; never the raw code (Spec 162 S10, A8 N7-14, upstream 8efa5ca57).
+ * The flat list then drops a title equal to the language label, so "Polish" reads once.
+ */
+internal fun internalSubtitleTitle(track: TrackInfo, languageKey: String, unknownLabel: String): String {
+    track.name.takeUnless { it.isBlank() || it.equals(track.language, ignoreCase = true) }?.let { return it }
+    return languageKey
+        .takeUnless { track.language.isNullOrBlank() || it == SubtitleUnknownLanguageKey || it == "und" }
+        ?.let { Subtitle.languageCodeToName(it) }
+        ?: unknownLabel
+}
+
+/**
+ * An addon subtitle's title: its Stremio label, else its language's name. The flat list puts the language
+ * first, so a label reads "English SDH · Netflix" (Spec 162 S10, A8 N3-16; M1 Q3, escalation e4b6f696).
+ */
+internal fun addonSubtitleTitle(subtitle: Subtitle): String =
+    subtitle.label?.takeUnless { it.equals(subtitle.lang, ignoreCase = true) }
+        ?: Subtitle.languageCodeToName(PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang))
+
+/**
+ * A flat-list row title: the flat list needs the language on every row (the drill-down implied it), so
+ * the language label leads and the row's own title follows only when it adds information.
+ */
+internal fun flatSubtitleTitle(languageLabel: String, languageKey: String, title: String): String {
+    val variant = title.takeIf {
+        it.isNotBlank() && !it.equals(languageLabel, ignoreCase = true) && !it.equals(languageKey, ignoreCase = true)
+    }
+    return if (variant != null) "$languageLabel $variant" else languageLabel
+}
+
 private fun subtitleLanguageLabel(key: String, unknownLabel: String): String {
     return when (key) {
         SubtitleUnknownLanguageKey -> unknownLabel
@@ -850,6 +1110,30 @@ private fun subtitleLanguageLabel(key: String, unknownLabel: String): String {
 private fun subtitleLanguageSortLabel(key: String): String = when (key) {
     SubtitleUnknownLanguageKey -> "\uFFFF"
     else -> Subtitle.languageCodeToName(key).lowercase()
+}
+
+/**
+ * One language's addon subtitles in panel order, each with whether it matches the playing file: file matches first
+ * (Spec 161 S1), then installed addon order, then list order; one row per option id, the first in that order.
+ */
+internal fun panelAddonSubtitleOrder(
+    subtitles: List<Subtitle>,
+    installedAddonOrder: List<String>,
+    playingFileName: String?
+): List<Pair<Subtitle, Boolean>> {
+    val addonOrderMap = installedAddonOrder.withIndex().associate { (index, name) -> name to index }
+    return subtitles
+        .map { it to subtitleMatchesFile(it.releaseName, it.releaseGroup, playingFileName) }
+        .withIndex()
+        .sortedWith(
+            compareBy(
+                { (_, row) -> !row.second },
+                { (_, row) -> addonOrderMap[row.first.addonName] ?: Int.MAX_VALUE },
+                { (index, _) -> index }
+            )
+        )
+        .map { it.value }
+        .distinctBy { (subtitle, _) -> addonSubtitleOptionId(subtitle) }
 }
 
 /**

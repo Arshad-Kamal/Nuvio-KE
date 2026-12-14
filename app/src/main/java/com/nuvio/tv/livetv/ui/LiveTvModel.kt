@@ -180,7 +180,9 @@ data class LiveRow(
     val progress: Float?,
     val favorite: Boolean = false,
     /** No guide yet because the guides are still being read and matched (Spec 115 D5): "Loading the guide", not "No guide". */
-    val guideLoading: Boolean = false
+    val guideLoading: Boolean = false,
+    /** [channel]'s [shownName], worked out once per row rather than per composition (Spec 179 P212). */
+    val shownName: String = channel.shownName
 ) {
     /** The LIVE badge: the current programme is broadcast live (XMLTV `<live/>`). */
     val live: Boolean get() = now?.live == true
@@ -200,6 +202,73 @@ data class LiveRow(
 
 /** The name rows, preview, info and OSD show ([LiveTvModel.displayName]); matching keeps [Channel.name]. */
 internal val Channel.shownName: String get() = LiveTvModel.displayName(name)
+
+/**
+ * The shown channels with a key -> position index made once per list (Spec 179 P202), so a D-pad move, a
+ * focus lookup or the minute tick finds a row without scanning up to 41k of them. A repeated key keeps its
+ * first position, as `indexOfFirst` did.
+ */
+class ShownChannels(val list: List<Channel>) {
+    private val positions = HashMap<String, Int>(list.size * 2).apply {
+        list.forEachIndexed { i, ch -> putIfAbsent(ch.key, i) }
+    }
+
+    fun indexOf(key: String?): Int = key?.let { positions[it] } ?: -1
+
+    operator fun get(key: String): Channel? = positions[key]?.let(list::get)
+}
+
+/**
+ * Rows for the shown channels at [nowMs], each derived when first read (Spec 179 P207): the minute tick makes a
+ * new one in O(1) and only the rows read (those on screen, a zap's neighbours) are worked out, where every
+ * shown row (up to 41k) used to be rebuilt each minute. [Base] holds what does not move with the minute, the
+ * shown names included (P212). Reads come from the main thread; a racing read at worst derives a row twice.
+ *
+ * Equality is by inputs, not elements: two [LiveRows] are equal when made from the same [Base] at the same
+ * minute (state comparisons then never derive every row); against any other list it compares elements.
+ */
+class LiveRows internal constructor(private val base: Base, val nowMs: Long) : AbstractList<LiveRow>(), RandomAccess {
+
+    internal class Base(
+        val channels: ShownChannels,
+        val numbers: Map<String, String>,
+        val refs: Map<String, EpgRef>,
+        val guides: Map<String, EpgSnapshot>,
+        val favorites: Set<String>,
+        val guideLoading: Boolean
+    ) {
+        val names = arrayOfNulls<String>(channels.list.size)
+    }
+
+    private val made = arrayOfNulls<LiveRow>(base.channels.list.size)
+
+    override val size: Int get() = made.size
+
+    override fun get(index: Int): LiveRow {
+        made[index]?.let { return it }
+        val name = base.names[index] ?: base.channels.list[index].shownName.also { base.names[index] = it }
+        return LiveTvModel.row(
+            base.channels.list[index], base.numbers, base.refs, base.guides, nowMs, base.favorites, base.guideLoading, name
+        ).also { made[index] = it }
+    }
+
+    /** The row of [key]'s position; -1 when not shown. */
+    fun indexOfKey(key: String?): Int = base.channels.indexOf(key)
+
+    override fun equals(other: Any?): Boolean =
+        if (other is LiveRows) other.base === base && other.nowMs == nowMs else super.equals(other)
+
+    override fun hashCode(): Int = 31 * System.identityHashCode(base) + nowMs.hashCode()
+
+    override fun toString(): String = "LiveRows(size=$size, nowMs=$nowMs)"
+}
+
+/** The position of [key]'s row; -1 when not shown. O(1) on [LiveRows] (Spec 179 P202), a scan on any other list. */
+fun List<LiveRow>.indexOfKey(key: String?): Int =
+    if (this is LiveRows) indexOfKey(key) else indexOfFirst { it.channel.key == key }
+
+/** [key]'s row; null when not shown. */
+fun List<LiveRow>.rowOf(key: String?): LiveRow? = indexOfKey(key).takeIf { it >= 0 }?.let(::get)
 
 /** Pure Live TV screen rules (Spec 34 L7a): numbering, filters, guide matching, rows. */
 object LiveTvModel {
@@ -388,7 +457,7 @@ object LiveTvModel {
      */
     fun zapRow(rows: List<LiveRow>, key: String?, step: Int, skip: (Channel) -> Boolean = { false }): LiveRow? {
         val n = rows.size
-        val from = rows.indexOfFirst { it.channel.key == key }
+        val from = rows.indexOfKey(key)
         // Not listed: start just outside the list, so the first step lands on its first (or last) row.
         val start = if (from >= 0) from else if (step > 0) -1 else n
         val candidates = if (from >= 0) n - 1 else n
@@ -424,10 +493,17 @@ object LiveTvModel {
 
     /** An iptv-org country code in English ("in" -> "India"; its `uk` is ISO `GB`); unknown codes as given, upper-cased. */
     fun countryName(code: String): String {
+        countryNames[code]?.let { return it }
         val iso = if (code.equals("uk", ignoreCase = true)) "GB" else code.uppercase(Locale.ROOT)
-        val locale = runCatching { Locale.Builder().setRegion(iso).build() }.getOrNull() ?: return iso
-        return locale.getDisplayCountry(Locale.ENGLISH).ifBlank { iso }
+        val locale = runCatching { Locale.Builder().setRegion(iso).build() }.getOrNull()
+        val name = locale?.getDisplayCountry(Locale.ENGLISH)?.ifBlank { iso } ?: iso
+        if (countryNames.size < MAX_COUNTRY_NAMES) countryNames[code] = name
+        return name
     }
+
+    // Spec 179 P212: guide-less rows ask on every recomposition. Codes come from playlists, so the memo is bounded.
+    private val countryNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private const val MAX_COUNTRY_NAMES = 1024
 
     /**
      * An ISO 639-3 code in English ("ben" -> "Bengali", "fra" -> "French"); unknown codes as given.
@@ -463,19 +539,33 @@ object LiveTvModel {
         nowMs: Long,
         favorites: Set<String> = emptySet(),
         guideLoading: Boolean = false
-    ): List<LiveRow> = channels.map { listed ->
+    ): LiveRows = LiveRows(LiveRows.Base(ShownChannels(channels), numbers, refs, guides, favorites, guideLoading), nowMs)
+
+    /** One of [rows]' rows: [listed] at [nowMs]; [shownName] is [listed]'s. */
+    internal fun row(
+        listed: Channel,
+        numbers: Map<String, String>,
+        refs: Map<String, EpgRef>,
+        guides: Map<String, EpgSnapshot>,
+        nowMs: Long,
+        favorites: Set<String>,
+        guideLoading: Boolean,
+        shownName: String
+    ): LiveRow {
         val ref = refs[listed.key]
         val ch = withGuideLogo(listed, ref, guides)
         val snapshot = ref?.let { guides[it.epgSourceId] }
-        val (now, next) = snapshot?.nowNext(ref.epgChannelId, nowMs, ch.guideShiftMs) ?: (null to null)
+        val (now, next) = snapshot?.nowNext(ref.epgChannelId, nowMs, GuideShift.forGuide(ch, snapshot, ref.epgChannelId))
+            ?: (null to null)
         val progress = now?.let { p ->
             ((nowMs - p.startMs).toFloat() / (p.stopMs - p.startMs).coerceAtLeast(1)).coerceIn(0f, 1f)
         }
-        LiveRow(
+        return LiveRow(
             ch, numbers[ch.key].orEmpty(), now, next,
             hasGuide = snapshot != null, progress = progress, favorite = ch.key in favorites,
             // Lost channels are never matched: they never wait for a guide.
-            guideLoading = guideLoading && snapshot == null && !ch.lost
+            guideLoading = guideLoading && snapshot == null && !ch.lost,
+            shownName = shownName
         )
     }
 

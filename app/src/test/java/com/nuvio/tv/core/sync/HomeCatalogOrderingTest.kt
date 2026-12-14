@@ -247,6 +247,34 @@ class HomeCatalogOrderingTest {
     }
 
     @Test
+    fun `only WeTrakr's own key form is a WeTrakr key, and both trackers' keys are free rows`() {
+        assertTrue(HomeCatalogOrdering.isWeTrakrListKey("wetrakr_7"))
+        // An addon whose id is "wetrakr" makes addonId_type_catalogId keys.
+        listOf("wetrakr_movie_top", "wetrakr_", "wetrakr_0", "wetrakr_07", "mdblist_7").forEach {
+            assertFalse(it, HomeCatalogOrdering.isWeTrakrListKey(it))
+        }
+        listOf("wetrakr_7", "mdblist_7").forEach {
+            assertTrue(it, HomeCatalogOrdering.isTrackerListKey(it))
+            assertTrue(it, HomeCatalogOrdering.isFreeRowKey(it))
+        }
+        assertFalse(HomeCatalogOrdering.isFreeRowKey("wetrakr_movie_top"))
+    }
+
+    @Test
+    fun `WeTrakr keys are admitted and kept through a write like MDBList's`() {
+        val admitted = HomeCatalogOrdering.admitMdbListKeys(listOf("a"), emptySet(), listOf("wetrakr_1", "wetrakr_2"))!!
+        assertEquals(listOf("wetrakr_1", "wetrakr_2", "a"), admitted.orderKeys)
+        assertEquals(
+            listOf("wetrakr_1", "a", "mdblist_2", "b"),
+            HomeCatalogOrdering.keepLocalMdbListKeys(listOf("wetrakr_1", "a", "mdblist_2"), listOf("a", "b"))
+        )
+        assertEquals(
+            setOf("a", "wetrakr_2"),
+            HomeCatalogOrdering.keepLocalMdbListDisabled(setOf("wetrakr_2", "b"), listOf("a", "b"), listOf("a"))
+        )
+    }
+
+    @Test
     fun `follow mode moves jump over MDBList rows as over collections`() {
         val order = listOf("a1_m", "a1_s", "mdblist_7", "b1_m")
         val owner = mapOf("a1_m" to "A", "a1_s" to "A", "b1_m" to "B")::get

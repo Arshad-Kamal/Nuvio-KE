@@ -58,7 +58,8 @@ class ExternalPlayerTorrentHandOffTest {
         playerSettingsDataStore = playerSettingsDataStore,
         skipIntroRepository = mockk<SkipIntroRepository>(),
         torrentService = torrentService,
-        watchCountDataStore = mockk(relaxed = true)
+        watchCountDataStore = mockk(relaxed = true),
+        profileManager = mockk { every { storedActiveProfileId } returns kotlinx.coroutines.flow.MutableStateFlow(1) }
     )
 
     private val metadata = ExternalPlaybackMetadata(

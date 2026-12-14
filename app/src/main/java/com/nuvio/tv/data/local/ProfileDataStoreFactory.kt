@@ -65,6 +65,8 @@ class ProfileDataStoreFactory @Inject constructor(
 ) {
     private val cache = ConcurrentHashMap<String, ScopedDataStore>()
     private val lock = Any()
+    // Guarded by [lock] (createAndCache runs under it).
+    private var dataStoreDirReady = false
     private val retainedStandaloneDataStoreNames = setOf(
         "app_onboarding",
         "auth_session_notice_store",
@@ -175,10 +177,12 @@ class ProfileDataStoreFactory @Inject constructor(
             emptyList()
         }
         // Ensure the datastore directory exists — prevents ENOENT on first read
-        // when a profile-scoped file hasn't been created yet.
+        // when a profile-scoped file hasn't been created yet. Checked once per process
+        // (Spec 180 S2): every later store of the cold start skips the stat.
         val dataStoreDir = File(context.filesDir, "datastore")
-        if (!dataStoreDir.exists()) {
-            dataStoreDir.mkdirs()
+        if (!dataStoreDirReady) {
+            if (!dataStoreDir.exists()) dataStoreDir.mkdirs()
+            dataStoreDirReady = true
         }
         // DataStore 1.1.x (okio-based) can throw FileNotFoundException if the file
         // doesn't exist yet and a race condition occurs. Pre-create an empty file
@@ -250,18 +254,49 @@ class ProfileDataStoreFactory @Inject constructor(
  * process kill never sees a torn backup: the backup is either the previous complete copy or
  * the new one. An empty or missing source (a cleared store) deletes the backup, so a later
  * corruption recovery cannot resurrect cleared data. A failed rename keeps the old backup.
+ * A backup already byte-identical to [source] is left alone (Spec 180 S2: the first read of
+ * every store on each cold start asks for a copy, and it nearly always matches).
  */
 internal fun writeShadowCopyAtomically(source: File, backup: File) {
     if (!source.exists() || source.length() == 0L) {
         backup.delete()
         return
     }
+    if (sameBytes(source, backup)) return
     val tmp = File(backup.parentFile, "${backup.name}.tmp")
     source.copyTo(tmp, overwrite = true)
     if (!tmp.renameTo(backup)) {
         tmp.delete()
         throw IOException("rename ${tmp.name} -> ${backup.name} failed")
     }
+}
+
+/** True when both files exist with identical content; a length mismatch answers without reading. */
+internal fun sameBytes(a: File, b: File): Boolean {
+    if (!a.isFile || !b.isFile || a.length() != b.length()) return false
+    a.inputStream().buffered().use { ia ->
+        b.inputStream().buffered().use { ib ->
+            val bufA = ByteArray(8 * 1024)
+            val bufB = ByteArray(8 * 1024)
+            while (true) {
+                val n = ia.readNBytesCompat(bufA)
+                if (n != ib.readNBytesCompat(bufB)) return false
+                if (n == 0) return true
+                for (i in 0 until n) if (bufA[i] != bufB[i]) return false
+            }
+        }
+    }
+}
+
+/** Fills [buf] as far as the stream allows (InputStream.readNBytes needs API 33); 0 at end of stream. */
+private fun java.io.InputStream.readNBytesCompat(buf: ByteArray): Int {
+    var total = 0
+    while (total < buf.size) {
+        val n = read(buf, total, buf.size - total)
+        if (n < 0) break
+        total += n
+    }
+    return total
 }
 
 /**

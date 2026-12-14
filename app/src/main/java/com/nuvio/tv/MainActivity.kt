@@ -166,6 +166,9 @@ class MainActivity : ComponentActivity() {
     lateinit var activeContentFilter: ActiveContentFilter
 
     @Inject
+    lateinit var launchProfileGate: com.nuvio.tv.core.profile.LaunchProfileGate
+
+    @Inject
     lateinit var profileLockStateDataStore: ProfileLockStateDataStore
 
     @Inject
@@ -252,6 +255,11 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
     override fun attachBaseContext(newBase: Context) {
+        // Spec 177 S1: marks entry to attachBaseContext, so it separates the Activity's
+        // instantiation from the locale/base attach below plus installSplashScreen and super.onCreate,
+        // which `activity_create` closes. Once per process, like `activity_create`: a recreate() or a
+        // warm relaunch would otherwise log against a stale T0.
+        StartupLatencyTrace.markOnce("activity_attach")
         val tag = LocaleCache.localeTag.takeIf { it != LocaleCache.UNSET }
 
         if (!tag.isNullOrEmpty()) {
@@ -358,7 +366,8 @@ class MainActivity : ComponentActivity() {
         // Fresh starts only (L5-11): recreate() (language change) and process-death restore
         // re-deliver the original intent, which would replay the Watch Next launch or the
         // install consent over the restored back stack. Warm deliveries reach onNewIntent.
-        if (savedInstanceState == null) {
+        // A Recents relaunch of a finished task (no saved state) replays it too (Spec 164 P5, A8 N2-6).
+        if (isFreshLaunchIntent(hasSavedInstanceState = savedInstanceState != null, intentFlags = intent?.flags ?: 0)) {
             pendingLauncherLaunch.value = parseContinueWatchingLaunch(intent)
             captureDeepLinkIntent(intent)
         }
@@ -456,9 +465,9 @@ class MainActivity : ComponentActivity() {
             }
 
             val avatarCatalog by avatarRepository.catalog.collectAsState()
-            // Re-keyed on sign-in: signed out, the load skips the supporter catalog.
-            val isFullAccount = authState is AuthState.FullAccount
-            LaunchedEffect(isFullAccount) {
+            // Keyed on the state value, not a signed-in Boolean: sign-in and the pending -> live session step
+            // (Spec 162 S6) both reload; signed out or pending, the load skips the supporter fetch.
+            LaunchedEffect(authState) {
                 avatarRepository.loadCatalog()
             }
 
@@ -745,6 +754,19 @@ class MainActivity : ComponentActivity() {
                         StartupFrameMark("first_frame_home")
                     }
 
+                    // A title's Detail, skipped when that title's Detail is already on top.
+                    // launchSingleTop matched any Details (one route pattern) and reused that entry
+                    // and its ViewModel, so a launch for another title was dropped (F-3).
+                    fun openDetail(itemId: String, itemType: String) {
+                        val top = navController.currentBackStackEntry
+                        val alreadyOnTop = top?.destination?.route == Screen.Detail.route &&
+                            top.arguments?.getString("itemId") == itemId &&
+                            top.arguments?.getString("itemType") == itemType
+                        if (!alreadyOnTop) {
+                            navController.navigate(Screen.Detail.createRoute(itemId = itemId, itemType = itemType))
+                        }
+                    }
+
                     // Auto-play next episode for EXTERNAL players: the tracker resolves the
                     // next episode and we navigate into the same Screen.Stream auto-play route
                     // the internal onPlaybackEnded path uses. Collected from the root composable
@@ -752,7 +774,19 @@ class MainActivity : ComponentActivity() {
                     // recovered from disk and the event replayed).
                     LaunchedEffect(navController) {
                         externalPlaybackTracker.autoPlayNext.collect { next ->
+                            // Read before the claim: cancelled mid-read, the event stays unclaimed and replays.
+                            val mustOpenDetail = launchProfileGate.autoNextMustOpenDetail(next.startedProfileId)
                             if (!externalPlaybackTracker.claimAutoPlayNextNavigation(next)) {
+                                return@collect
+                            }
+                            if (mustOpenDetail) {
+                                // Spec 158 D1: a replay after the picker switched to a limited profile (not the
+                                // one that started the episode); Detail decides the title. The chain and its loader end.
+                                Log.d("MainActivity", "autoPlayNext on a limited profile; opening Detail")
+                                externalPlaybackTracker.dismissAutoNextOverlay()
+                                // Pop first, so openDetail's on-top check sees the entry under Stream.
+                                navController.popBackStack(Screen.Stream.route, inclusive = true)
+                                openDetail(next.contentId, next.contentType)
                                 return@collect
                             }
                             Log.d(
@@ -790,8 +824,12 @@ class MainActivity : ComponentActivity() {
                     val launcherLaunch by pendingLauncherLaunch.collectAsState()
                     LaunchedEffect(navController, launcherLaunch) {
                         val launch = launcherLaunch ?: return@LaunchedEffect
+                        // Spec 158 D1: a limited profile opens the title's Detail, which blocks or
+                        // offers it. Read before the launch is cleared: clearing it changes this
+                        // effect's key and would cancel the read.
+                        val mustOpenDetail = launchProfileGate.mustOpenDetail()
                         pendingLauncherLaunch.value = null
-                        if (launch.launchMode == "stream" && launch.videoId != null && launch.name != null) {
+                        if (!mustOpenDetail && launch.launchMode == "stream" && !launch.videoId.isNullOrBlank() && launch.name != null) {
                             navController.navigate(
                                 Screen.Stream.createRoute(
                                     videoId = launch.videoId,
@@ -812,14 +850,7 @@ class MainActivity : ComponentActivity() {
                                 launchSingleTop = true
                             }
                         } else {
-                            navController.navigate(
-                                Screen.Detail.createRoute(
-                                    itemId = launch.contentId,
-                                    itemType = launch.contentType
-                                )
-                            ) {
-                                launchSingleTop = true
-                            }
+                            openDetail(launch.contentId, launch.contentType)
                         }
                     }
 
@@ -828,21 +859,7 @@ class MainActivity : ComponentActivity() {
                         when (val deepLink = DeepLinkParser.parse(url)) {
                             is AppDeepLink.Meta -> {
                                 pendingDeepLinkUrl.value = null
-                                // Skip only a repeat of the title already on top. launchSingleTop
-                                // matched any Details (one route pattern) and reused that entry and
-                                // its ViewModel, so a link for another title was dropped (F-3).
-                                val top = navController.currentBackStackEntry
-                                val alreadyOnTop = top?.destination?.route == Screen.Detail.route &&
-                                    top.arguments?.getString("itemId") == deepLink.id &&
-                                    top.arguments?.getString("itemType") == deepLink.type
-                                if (!alreadyOnTop) {
-                                    navController.navigate(
-                                        Screen.Detail.createRoute(
-                                            itemId = deepLink.id,
-                                            itemType = deepLink.type
-                                        )
-                                    )
-                                }
+                                openDetail(deepLink.id, deepLink.type)
                             }
                             is AppDeepLink.AddonInstall -> {
                                 pendingDeepLinkUrl.value = null
@@ -913,6 +930,16 @@ class MainActivity : ComponentActivity() {
                             ejectToHome()
                         }
                     }
+                    // Spec 175 D11: Calendar off hides the tab and ejects if open; null while loading
+                    // keeps the tab hidden without ejecting.
+                    val calendarEnabled by remember(layoutPreferenceDataStore) {
+                        layoutPreferenceDataStore.calendarEnabled.map<Boolean, Boolean?> { it }
+                    }.collectAsState(initial = null)
+                    LaunchedEffect(calendarEnabled, currentRoute) {
+                        if (calendarEnabled == false && currentRoute == Screen.Calendar.route) {
+                            ejectToHome()
+                        }
+                    }
                     val toast = rememberMarqueeToastState()
                     val onBlockedTopBarRoute: () -> Unit = {
                         toast.show(context.getString(R.string.settings_managed_by_primary))
@@ -923,6 +950,7 @@ class MainActivity : ComponentActivity() {
                     val strNavDiscover = stringResource(R.string.nav_discover)
                     val strNavSearch = stringResource(R.string.nav_search)
                     val strNavLibrary = stringResource(R.string.nav_library)
+                    val strNavCalendar = stringResource(R.string.nav_calendar)
                     val strNavSettings = stringResource(R.string.nav_settings)
                     val topBarTabs = remember(
                         strNavHome,
@@ -930,9 +958,11 @@ class MainActivity : ComponentActivity() {
                         strNavDiscover,
                         strNavSearch,
                         strNavLibrary,
+                        strNavCalendar,
                         strNavSettings,
                         discoverLocation,
-                        liveTvEnabled
+                        liveTvEnabled,
+                        calendarEnabled
                     ) {
                         val labels = mapOf(
                             Screen.Home.route to strNavHome,
@@ -940,9 +970,10 @@ class MainActivity : ComponentActivity() {
                             Screen.Search.route to strNavSearch,
                             Screen.Discover.route to strNavDiscover,
                             Screen.Library.route to strNavLibrary,
+                            Screen.Calendar.route to strNavCalendar,
                             Screen.Settings.route to strNavSettings
                         )
-                        topBarTabRoutes(discoverLocation, liveTvEnabled).map { route ->
+                        topBarTabRoutes(discoverLocation, liveTvEnabled, calendarEnabled).map { route ->
                             TopBarTab(route = route, label = labels.getValue(route))
                         }
                     }
@@ -1406,3 +1437,12 @@ object LocaleCache {
     @Volatile
     var localeTag: String = UNSET
 }
+
+/**
+ * Whether the intent `onCreate` got is a fresh launch to act on (Spec 164 P5, upstream NM 12c24cdb8). A recreate or a
+ * process-death restore re-delivers the original intent, and so does a Recents relaunch
+ * ([Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]): acting on a replayed Continue Watching launch reopens the episode the
+ * app was first launched for, not the one being watched.
+ */
+internal fun isFreshLaunchIntent(hasSavedInstanceState: Boolean, intentFlags: Int): Boolean =
+    !hasSavedInstanceState && (intentFlags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0

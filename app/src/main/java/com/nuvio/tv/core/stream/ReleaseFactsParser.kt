@@ -167,17 +167,27 @@ object ReleaseFactsParser {
         preferences: ReleaseRankPreferences = ReleaseRankPreferences.DEFAULT
     ): Boolean = facts.passesExclusions(preferences)
 
+    /** Under the default ladders (every caller's), read through [ReleaseFactsMemo]: one parse per stream. */
     fun factsFor(
         stream: Stream,
         preferences: ReleaseRankPreferences = ReleaseRankPreferences.DEFAULT
-    ): ReleaseFacts = streamFacts(stream, preferences)
+    ): ReleaseFacts =
+        if (preferences == ReleaseRankPreferences.DEFAULT) ReleaseFactsMemo.entryFor(stream).facts
+        else streamFacts(stream, preferences)
+
+    /** [factsFor] without the memo: [ReleaseFactsMemo]'s parse. */
+    internal fun parseFacts(stream: Stream): ReleaseFacts = streamFacts(stream, ReleaseRankPreferences.DEFAULT)
 
     /**
-     * Only the resolution of [stream], as [factsFor] reads it (Spec 58 F3's resolution limit): the
-     * stream's search text is built only when the AIOStreams parse names no resolution, so a list
-     * check stays far cheaper than full facts.
+     * Only the resolution of [stream], as [factsFor] reads it (Spec 58 F3's resolution limit): a
+     * memoized parse's when there is one, else the stream's search text is built only when the
+     * AIOStreams parse names no resolution, so a list check stays far cheaper than full facts.
      */
     fun resolutionOf(stream: Stream): ReleaseResolution =
+        ReleaseFactsMemo.cachedFacts(stream)?.resolution ?: parseResolution(stream)
+
+    /** [resolutionOf]'s cheap path, without the memo. */
+    internal fun parseResolution(stream: Stream): ReleaseResolution =
         resolutionFrom(stream, stream.streamData?.parsedFile, stream.clientResolve?.stream?.raw?.parsed) {
             streamSearchText(stream).lowercase()
         }

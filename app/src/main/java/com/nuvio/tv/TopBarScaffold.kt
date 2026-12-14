@@ -114,15 +114,22 @@ data class TopBarProfile(
 val LocalTopBarFocused = compositionLocalOf { false }
 
 /**
- * Marquee tab order (Live TV right after Home, Spec 34 D1); Discover is a tab only with "Show in Top Bar"
- * (stored IN_SIDEBAR); Live TV only when the active profile has it on (D17; null = not loaded yet, hidden).
+ * Marquee tab order (Live TV right after Home, Spec 34 D1; Calendar right after Library, Spec 175 D1);
+ * Discover is a tab only with "Show in Top Bar" (stored IN_SIDEBAR); Live TV only when the active
+ * profile has it on (D17; null = not loaded yet, hidden); Calendar only when enabled (Spec 175 D11;
+ * null = not loaded yet, hidden).
  */
-internal fun topBarTabRoutes(discoverLocation: DiscoverLocation?, liveTvEnabled: Boolean?): List<String> = buildList {
+internal fun topBarTabRoutes(
+    discoverLocation: DiscoverLocation?,
+    liveTvEnabled: Boolean?,
+    calendarEnabled: Boolean?
+): List<String> = buildList {
     add(Screen.Home.route)
     if (liveTvEnabled == true) add(Screen.LiveTv.route)
     add(Screen.Search.route)
     if (discoverLocation == DiscoverLocation.IN_SIDEBAR) add(Screen.Discover.route)
     add(Screen.Library.route)
+    if (calendarEnabled == true) add(Screen.Calendar.route)
     add(Screen.Settings.route)
 }
 

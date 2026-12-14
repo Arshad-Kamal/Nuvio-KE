@@ -11,6 +11,7 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.EventListener
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -53,6 +54,9 @@ internal object PlayerPlaybackNetworking {
     private var lastWarmAtMs: Long = 0L
 
     private const val WARM_DEDUP_WINDOW_MS = 60_000L
+
+    /** Spec 163 U5 (H2): the Usenet engine's read timeout (NM `LOOPBACK_READ_TIMEOUT_SECONDS`); every other stream 15 s. */
+    internal const val ENGINE_READ_TIMEOUT_SECONDS = 65L
 
     /**
      * In-memory cookie jar for the playback clients (every one built from [cookieClientBuilder]), so cookies a
@@ -506,39 +510,72 @@ internal object PlayerPlaybackNetworking {
         )
     }
 
-    fun createHttpClient(defaultHeaders: Map<String, String> = emptyMap()): OkHttpClient {
+    fun createHttpClient(
+        defaultHeaders: Map<String, String> = emptyMap(),
+        engineReadTimeout: Boolean = false
+    ): OkHttpClient {
         val builder = cookieClientBuilder()
-        if (defaultHeaders.any { it.key.equals("Authorization", ignoreCase = true) }) {
-            // OkHttp strips the Authorization header on cross-host redirects.
-            // WebDAV servers behind reverse proxies commonly redirect to a
-            // different host/port, causing auth to be lost. A network
-            // interceptor ensures the header is always present on every
-            // outgoing request — same behavior as mpv/curl.
-            val authValue = defaultHeaders.entries
-                .first { it.key.equals("Authorization", ignoreCase = true) }
-                .value
-            builder.addNetworkInterceptor { chain ->
-                val request = chain.request()
-                if (request.header("Authorization") == null) {
-                    chain.proceed(
-                        request.newBuilder()
-                            .header("Authorization", authValue)
-                            .build()
-                    )
-                } else {
-                    chain.proceed(request)
-                }
-            }
-        }
+        // Spec 163 U5 (H2): the Usenet engine (loopback) can wait on a news server before a range's first byte.
+        if (engineReadTimeout) builder.readTimeout(ENGINE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        val streamHeaders = defaultHeaders.filterKeys { !it.equals("Range", ignoreCase = true) }
+        // First in the network chain, so the inherited AccessHeaderInterceptor runs after it: a saved site's
+        // header still wins over the stream's (Spec 97).
+        if (streamHeaders.isNotEmpty()) builder.networkInterceptors().add(0, redirectHeaderInterceptor(streamHeaders))
         return builder
             .let { NuvioExoPlayerPerformanceHelper.applyNetworkOptimizations(it) }
             .build()
             .also { logPoolIdentity("datasource", it) }
     }
 
+    /**
+     * A8 Y2-2 (ysosrs 5c1de6687), a NETWORK interceptor, so it runs on every redirect hop: puts back a stream
+     * header the hop lacks (OkHttp drops Authorization when the host changes; one the hop has, such as the
+     * jar's Cookie, stays). Credential headers ([REDIRECT_CREDENTIAL_HEADERS]) go only where
+     * [redirectCredentialsAllowed] lets them; elsewhere the stream's own credential values are removed, so a
+     * cookie the jar holds for that host still goes. Upstream sets every header on every hop.
+     */
+    internal fun redirectHeaderInterceptor(headers: Map<String, String>): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val allowed = redirectCredentialsAllowed(chain.call().request().url, request.url)
+        val next = request.newBuilder()
+        for ((key, value) in headers) {
+            if (allowed || !isRedirectCredential(key)) {
+                if (request.header(key) == null) next.header(key, value)
+            } else {
+                val kept = request.headers(key).filter { it != value }
+                next.removeHeader(key)
+                kept.forEach { next.addHeader(key, it) }
+            }
+        }
+        chain.proceed(next.build())
+    }
+
+    /** Same host, and the same port or http moving up to https on it; never https down to http. */
+    internal fun redirectCredentialsAllowed(origin: HttpUrl, target: HttpUrl): Boolean {
+        if (!origin.host.equals(target.host, ignoreCase = true)) return false
+        if (origin.isHttps && !target.isHttps) return false
+        return origin.port == target.port || (!origin.isHttps && target.isHttps)
+    }
+
+    private fun isRedirectCredential(key: String) = REDIRECT_CREDENTIAL_HEADERS.any { it.equals(key, ignoreCase = true) }
+
+    private val REDIRECT_CREDENTIAL_HEADERS = listOf(
+        "Authorization",
+        "Proxy-Authorization",
+        "Cookie",
+        "X-Plex-Token",
+        "X-Emby-Token",
+        "X-Emby-Authorization",
+        "X-MediaBrowser-Token",
+        "X-Profile-Token"
+    )
+
     @UnstableApi
-    fun createHttpDataSourceFactory(defaultHeaders: Map<String, String> = emptyMap()): DataSource.Factory {
-        val client = createHttpClient(defaultHeaders)
+    fun createHttpDataSourceFactory(
+        defaultHeaders: Map<String, String> = emptyMap(),
+        engineReadTimeout: Boolean = false
+    ): DataSource.Factory {
+        val client = createHttpClient(defaultHeaders, engineReadTimeout)
         val httpFactory = OkHttpDataSource.Factory(client).apply {
             setDefaultRequestProperties(defaultHeaders)
             setUserAgent(PlayerMediaSourceFactory.defaultUserAgentUnlessSet(defaultHeaders))
@@ -549,8 +586,9 @@ internal object PlayerPlaybackNetworking {
     @UnstableApi
     fun createDataSourceFactory(
         context: android.content.Context,
-        defaultHeaders: Map<String, String> = emptyMap()
+        defaultHeaders: Map<String, String> = emptyMap(),
+        engineReadTimeout: Boolean = false
     ): DataSource.Factory {
-        return DefaultDataSource.Factory(context, createHttpDataSourceFactory(defaultHeaders))
+        return DefaultDataSource.Factory(context, createHttpDataSourceFactory(defaultHeaders, engineReadTimeout))
     }
 }

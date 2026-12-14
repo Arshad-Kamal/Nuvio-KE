@@ -3,6 +3,7 @@ package com.nuvio.tv.core.auth
 import android.os.SystemClock
 import android.util.Log
 import com.nuvio.tv.core.logging.diagnosticSummary
+import com.nuvio.tv.core.logging.forLog
 import com.nuvio.tv.core.util.StartupLatencyTrace
 import com.nuvio.tv.data.local.AuthSessionNoticeDataStore
 import com.nuvio.tv.data.remote.supabase.TvLoginExchangeResult
@@ -26,7 +27,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,8 +92,44 @@ class AuthManager @Inject constructor(
     @Volatile
     private var cachedEffectiveUserSourceUserId: String? = null
 
+    /**
+     * Spec 162 S6 F3: the startup restore runs here, not in the library (Auth autoLoadFromStorage = false,
+     * SupabaseModule). In supabase-kt 3.2.1 an expired saved session's refresh-retry loop runs inside
+     * loadFromStorage and clearSession() does not stop it, so a sign-out during the retry could be undone by a later
+     * success; cancelling this job stops it (SupabaseStartupRestoreTest).
+     */
+    // Lazy so it exists before the status collector can reach stopSavedSessionRestore(); started after the collector.
+    private val restoreJob: Job = scope.launch(start = CoroutineStart.LAZY) { restoreSavedSession() }
+
     init {
         observeSessionStatus()
+        restoreJob.start()
+    }
+
+    private suspend fun restoreSavedSession() {
+        // Spec 177 S1: the saved-session read and its refresh retry are the app's own startup cost
+        // before the first screen; `auth_session_restored` (below) closes it.
+        StartupLatencyTrace.mark("auth_restore_start")
+        val found = try {
+            auth.loadFromStorage()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (e: Exception) {
+            // Unreadable storage is not a server refusal: open signed out, wiping nothing.
+            Log.e(TAG, "Saved session could not be loaded", e.forLog())
+            _authState.compareAndSet(AuthState.Loading, AuthState.SignedOut)
+            return
+        }
+        Log.d(TAG, "Saved session restore settled found=$found")
+        // No saved session: the path the library's own NotAuthenticated() took before F3.
+        if (!found && _authState.value is AuthState.Loading) handleUnexpectedSignedOut()
+    }
+
+    private suspend fun stopSavedSessionRestore() {
+        if (restoreJob.isActive) {
+            Log.w(TAG, "Stopping the saved session restore")
+            restoreJob.cancelAndJoin()
+        }
     }
 
     private fun observeSessionStatus() {
@@ -110,7 +150,14 @@ class AuthManager @Inject constructor(
                             }
                             if (user.email.isNullOrBlank()) {
                                 clearInvalidRemoteSession()
-                            } else if (validateAuthenticatedSession(force = false)) {
+                            } else if (
+                                validateAuthenticatedSession(force = false) &&
+                                // Re-read across the validation's suspension: a session lost meanwhile leaves no
+                                // user (the next library status decides), and a stale user must not become
+                                // FullAccount or reset the explicit-logout marker (Spec 162 S6). A sign-out whose
+                                // auth.signOut() has not cleared the session yet is not covered (pre-existing race).
+                                auth.currentUserOrNull()?.id == user.id
+                            ) {
                                 _authState.value = AuthState.FullAccount(userId = user.id, email = user.email!!)
                                 authSessionNoticeDataStore.markNuvioAuthenticated()
                             }
@@ -118,7 +165,11 @@ class AuthManager @Inject constructor(
                             clearInvalidRemoteSession()
                         }
                     }
-                    is SessionStatus.NotAuthenticated -> {
+                    // The library's NotAuthenticated(isSignOut = false) only marks "not loaded yet" with auto load off
+                    // (AuthImpl.init); restoreSavedSession owns the no-session outcome (F3).
+                    is SessionStatus.NotAuthenticated -> if (!status.isSignOut) {
+                        Log.d(TAG, "SessionStatus.NotAuthenticated before the restore; waiting for it")
+                    } else {
                         val session = auth.currentSessionOrNull()
                         val refreshToken = session?.refreshToken?.takeIf { it.isNotBlank() }
                         Log.d(TAG, "SessionStatus.NotAuthenticated refreshTokenPresent=${refreshToken != null} authState=${_authState.value.nameForLog()}")
@@ -146,10 +197,50 @@ class AuthManager @Inject constructor(
                         Log.d(TAG, "SessionStatus.Initializing")
                         _authState.value = AuthState.Loading
                     }
-                    else -> Unit
+                    is SessionStatus.RefreshFailure -> resolveFromSavedLoginWhileRetrying()
                 }
             }
         }
+    }
+
+    /**
+     * Spec 162 S6 (Arshad be99d277): the library keeps retrying a failed refresh of the saved session (an app-key
+     * refusal is retryable, AuthRefreshResponsePolicy) and holds no live session meanwhile, so AuthState would stay
+     * Loading and the app blank. When a saved login exists, open signed in from it with sessionPending; the session
+     * is kept, and hasLiveSession() stays false (withJwtRefreshRetry and the sign-in listeners send nothing) until
+     * the library's retry succeeds (Authenticated publishes the unequal live FullAccount, F2) or the server refuses
+     * the token (NotAuthenticated). A refresh failing mid-session (a live FullAccount, e.g. the box woke before the
+     * network) marks it pending the same way, so recovery re-runs what the gap skipped (Arshad f339093a).
+     */
+    private suspend fun resolveFromSavedLoginWhileRetrying() {
+        val current = _authState.value
+        if (current is AuthState.FullAccount) {
+            if (!current.sessionPending) {
+                Log.d(TAG, "SessionStatus.RefreshFailure on a live account; marking it pending")
+                _authState.compareAndSet(current, current.copy(sessionPending = true))
+            }
+            return
+        }
+        if (current !is AuthState.Loading) return
+        val user = try {
+            auth.sessionManager.loadSession()?.user
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (e: Exception) {
+            Log.w(TAG, "SessionStatus.RefreshFailure: saved session unreadable; still waiting", e.forLog())
+            return
+        }
+        val email = user?.email?.takeIf { it.isNotBlank() }
+        Log.d(TAG, "SessionStatus.RefreshFailure savedUserPresent=${user != null} emailPresent=${email != null}")
+        if (user == null || email == null) return
+        if (cachedEffectiveUserSourceUserId != user.id) {
+            cachedEffectiveUserId = null
+            cachedEffectiveUserSourceUserId = null
+        }
+        _authState.compareAndSet(
+            AuthState.Loading,
+            AuthState.FullAccount(userId = user.id, email = email, sessionPending = true)
+        )
     }
 
     val isAuthenticated: Boolean
@@ -160,6 +251,15 @@ class AuthManager @Inject constructor(
             is AuthState.FullAccount -> state.userId
             else -> null
         }
+
+    /**
+     * True while the signed-in account is also the user the auth library holds a session for. Without one,
+     * a request would go out as an anonymous caller (A8 Y5-1).
+     */
+    fun hasLiveSession(): Boolean {
+        val userId = currentUserId ?: return false
+        return auth.currentUserOrNull()?.id == userId
+    }
 
     /**
      * Returns the effective user ID for data operations.
@@ -173,6 +273,8 @@ class AuthManager @Inject constructor(
             cachedEffectiveUserSourceUserId = null
         }
         cachedEffectiveUserId?.let { return it }
+        // Without a live session get_sync_owner would go out anonymously (Spec 162 S6 F1): nothing asked, nothing cached.
+        if (!hasLiveSession()) return if (fallbackToOwnIdOnFailure) userId else null
 
         suspend fun resolveAndCache(): String {
             val result = postgrest.rpc("get_sync_owner")
@@ -194,20 +296,20 @@ class AuthManager @Inject constructor(
                     throw retryCancellation
                 } catch (retryError: Exception) {
                     if (fallbackToOwnIdOnFailure) {
-                        Log.e(TAG, "Failed to get effective user ID after refresh; falling back to own ID", retryError)
+                        Log.e(TAG, "Failed to get effective user ID after refresh; falling back to own ID", retryError.forLog())
                         userId
                     } else {
-                        Log.e(TAG, "Failed to get effective user ID after refresh", retryError)
+                        Log.e(TAG, "Failed to get effective user ID after refresh", retryError.forLog())
                         null
                     }
                 }
             }
 
             if (fallbackToOwnIdOnFailure) {
-                Log.e(TAG, "Failed to get effective user ID, falling back to own ID", e)
+                Log.e(TAG, "Failed to get effective user ID, falling back to own ID", e.forLog())
                 userId
             } else {
-                Log.e(TAG, "Failed to get effective user ID", e)
+                Log.e(TAG, "Failed to get effective user ID", e.forLog())
                 null
             }
         }
@@ -232,12 +334,13 @@ class AuthManager @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Sign in failed", e)
+            Log.e(TAG, "Sign in failed", e.forLog())
             Result.failure(e)
         }
     }
 
     suspend fun signOut(explicit: Boolean = true) {
+        stopSavedSessionRestore()
         sessionValidator.reset()
         if (explicit) {
             authSessionNoticeDataStore.markNuvioExplicitLogout()
@@ -249,7 +352,7 @@ class AuthManager @Inject constructor(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (e: Exception) {
-            Log.e(TAG, "Sign out failed", e)
+            Log.e(TAG, "Sign out failed", e.forLog())
         }
         cachedEffectiveUserId = null
         cachedEffectiveUserSourceUserId = null
@@ -259,6 +362,7 @@ class AuthManager @Inject constructor(
 
     suspend fun prepareForServerSwitch(): Result<Unit> {
         val hadSession = auth.currentSessionOrNull() != null || _authState.value is AuthState.FullAccount
+        stopSavedSessionRestore()
         sessionValidator.reset()
         val sessionClearResult = try {
             auth.clearSession()
@@ -291,15 +395,17 @@ class AuthManager @Inject constructor(
         if (!error.isJwtExpiredAuthError()) return false
         val refreshToken = auth.currentSessionOrNull()?.refreshToken?.takeIf { it.isNotBlank() }
             ?: run {
+                // No session held right now is not a server refusal: keep the sign-in and local data (A8 Y5-1).
                 Log.w(TAG, "JWT expired but no refresh token available; cannot refresh session")
-                clearInvalidRemoteSession(error)
                 return false
             }
         val outcome = refreshCurrentSessionSerialized(
             observedRefreshToken = refreshToken,
             reason = "JWT expired"
         )
-        if (outcome.result == SessionRefreshResult.INVALID_SESSION) {
+        // Only a refusal from the server (an error in hand) ends the session; a session that vanished
+        // between the read above and the refresh is kept.
+        if (outcome.result == SessionRefreshResult.INVALID_SESSION && outcome.error != null) {
             clearInvalidRemoteSession(outcome.error)
         }
         return outcome.result == SessionRefreshResult.REFRESHED
@@ -326,19 +432,20 @@ class AuthManager @Inject constructor(
                 }
                 AuthSessionValidationResult.INVALID_SESSION -> {
                     outcome.error?.let { error ->
-                        Log.w(TAG, "Supabase session is no longer active; clearing local authentication", error)
+                        Log.w(TAG, "Supabase session is no longer active; clearing local authentication", error.forLog())
                     }
                     clearInvalidRemoteSession(outcome.error)
                     false
                 }
                 AuthSessionValidationResult.TRANSIENT_FAILURE -> {
-                    Log.w(TAG, "Unable to validate Supabase session; keeping cached authentication", outcome.error)
+                    Log.w(TAG, "Unable to validate Supabase session; keeping cached authentication", outcome.error?.forLog())
                     true
                 }
             }
         }
 
     private suspend fun clearInvalidRemoteSession(error: Throwable? = null) {
+        stopSavedSessionRestore()
         sessionValidator.reset()
         try {
             auth.clearSession()
@@ -346,7 +453,7 @@ class AuthManager @Inject constructor(
             throw cancellation
         } catch (clearError: Throwable) {
             if (error != null) clearError.addSuppressed(error)
-            Log.w(TAG, "Failed to clear invalid Supabase session", clearError)
+            Log.w(TAG, "Failed to clear invalid Supabase session", clearError.forLog())
         }
         handleUnexpectedSignedOut()
     }
@@ -384,9 +491,9 @@ class AuthManager @Inject constructor(
         } catch (refreshError: Exception) {
             val result = refreshError.toSessionRefreshResult()
             if (result == SessionRefreshResult.INVALID_SESSION) {
-                Log.e(TAG, "Supabase session refresh failed with invalid session", refreshError)
+                Log.e(TAG, "Supabase session refresh failed with invalid session", refreshError.forLog())
             } else {
-                Log.w(TAG, "Supabase session refresh failed transiently", refreshError)
+                Log.w(TAG, "Supabase session refresh failed transiently", refreshError.forLog())
             }
             SessionRefreshOutcome(result, refreshError)
         }
@@ -433,12 +540,12 @@ class AuthManager @Inject constructor(
                 } catch (retryCancellation: CancellationException) {
                     throw retryCancellation
                 } catch (retryError: Exception) {
-                    Log.e(TAG, "$trace startTvLoginSession legacy retry failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${retryError.diagnosticSummary()}", retryError)
+                    Log.e(TAG, "$trace startTvLoginSession legacy retry failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${retryError.diagnosticSummary()}", retryError.forLog())
                     Result.failure(retryError)
                 }
             }
 
-            Log.e(TAG, "$trace startTvLoginSession failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+            Log.e(TAG, "$trace startTvLoginSession failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
             Result.failure(e)
         }
     }
@@ -497,7 +604,7 @@ class AuthManager @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "$trace pollTvLoginSession failed attempt=${attempt ?: "-"} elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+            Log.e(TAG, "$trace pollTvLoginSession failed attempt=${attempt ?: "-"} elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
             Result.failure(e)
         }
     }
@@ -530,7 +637,7 @@ class AuthManager @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "$trace exchangeTvLoginSession failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+            Log.e(TAG, "$trace exchangeTvLoginSession failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
             Result.failure(e)
         }
     }
@@ -611,7 +718,7 @@ class AuthManager @Inject constructor(
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "auth request #$requestId attempt=$attempt endpoint=$endpoint failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+            Log.e(TAG, "auth request #$requestId attempt=$attempt endpoint=$endpoint failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
             throw e
         }
     }

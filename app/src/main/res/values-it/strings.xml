@@ -948,16 +948,10 @@
   <string name="addon_pending_collections_replace">%1$d collezioni sostituiranno quelle attuali</string>
   <string name="stream_filter_all">Tutto</string>
   <string name="player_sync_line">Sincronizzazione riga</string>
-  <string name="subtitle_timing_press_sync">Premi Sincronizza quando senti una battuta del dialogo.</string>
-  <string name="subtitle_timing_sync_button">Sincronizza</string>
   <string name="subtitle_timing_select_addon_first">Seleziona prima una traccia sottotitoli dell\'add-on.</string>
   <string name="subtitle_auto_sync_select_addon_track">Seleziona una traccia sottotitoli dell\'add-on per usare la Sincronizzazione Automatica.</string>
   <string name="subtitle_auto_sync_applied">Sincronizzazione applicata: %1$s</string>
   <string name="subtitle_timing_loading">Caricamento righe sottotitoli…</string>
-  <string name="subtitle_timing_no_lines_found">Nessuna riga di sottotitoli trovata in questo istante.</string>
-  <string name="subtitle_timing_press_back_cancel">Premi Indietro per annullare</string>
-  <string name="subtitle_timing_captured_at">Catturato a %1$s</string>
-  <string name="subtitle_timing_capturing">Cattura in corso…</string>
   <string name="action_select">Seleziona</string>
   <string name="error_unknown">Errore sconosciuto</string>
   <string name="addon_error_not_found">Add-on non trovato</string>

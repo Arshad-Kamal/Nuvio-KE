@@ -139,10 +139,11 @@ class CatalogRatingFilterTest {
     }
 
     @Test
-    fun `R8 a meta US rating replaces the row's, and a meta without one adds its boards`() = runTest {
+    fun `R8 a meta US rating replaces the row's, and the meta's boards join the row's`() = runTest {
         coEvery { metaRepository.getMeta(any(), any(), "us-ma") } returns metaOf("TV-MA", emptyMap())
         coEvery { metaRepository.getMeta(any(), any(), "map-us") } returns metaOf(null, mapOf("US" to "TV-14"))
         coEvery { metaRepository.getMeta(any(), any(), "us-y") } returns metaOf("TV-Y", emptyMap())
+        coEvery { metaRepository.getMeta(any(), any(), "us-y-overruled") } returns metaOf("TV-Y", emptyMap())
         // One stricter board in the meta: on its own it places nothing, together it raises the row.
         coEvery { metaRepository.getMeta(any(), any(), "stricter") } returns metaOf(null, mapOf("KR" to "19"))
         coEvery { metaRepository.getMeta(any(), any(), "adds") } returns metaOf(null, mapOf("NL" to "6"))
@@ -150,7 +151,11 @@ class CatalogRatingFilterTest {
             row(
                 series("us-ma", nonUs = olderKidsBoards),
                 series("map-us", nonUs = olderKidsBoards),
-                series("us-y", nonUs = mapOf("DE" to "16", "GB" to "15", "FR" to "16")),
+                // Boards alone place it TEENS (FR 12, hidden), but their median is one tier above the
+                // meta's TV-Y, short of the overrule gap: the US code stands and it shows.
+                series("us-y", nonUs = mapOf("DE" to "6", "GB" to "PG", "KR" to "7", "FR" to "12")),
+                // Spec 167 A: the row's boards overrule the meta's US code (median MATURE, three tiers up).
+                series("us-y-overruled", nonUs = mapOf("DE" to "16", "GB" to "15", "FR" to "16")),
                 series("stricter", nonUs = olderKidsBoards),
                 series("adds", nonUs = mapOf("GB" to "PG", "DE" to "6"))
             ),

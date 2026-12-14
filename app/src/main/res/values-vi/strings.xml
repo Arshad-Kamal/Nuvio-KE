@@ -699,16 +699,10 @@
     <string name="playback_show_loading_status">Hiển thị trạng thái tải</string>
     <string name="playback_show_loading_status_sub">Hiển thị tiến trình từng bước trong khi trình phát đang khởi tạo.</string>
     <string name="player_sync_line">Đồng bộ dòng</string>
-    <string name="subtitle_timing_press_sync">Nhấn Đồng bộ khi bạn nghe thấy một câu thoại.</string>
-    <string name="subtitle_timing_sync_button">Đồng bộ</string>
     <string name="subtitle_timing_select_addon_first">Chọn bản phụ đề từ tiện ích trước.</string>
     <string name="subtitle_auto_sync_select_addon_track">Chọn một bản phụ đề từ tiện ích để sử dụng tính năng Tự động đồng bộ.</string>
     <string name="subtitle_auto_sync_applied">Đã áp dụng đồng bộ: %1$s</string>
     <string name="subtitle_timing_loading">Đang tải các dòng phụ đề…</string>
-    <string name="subtitle_timing_no_lines_found">Không tìm thấy dòng phụ đề nào ở thời điểm này.</string>
-    <string name="subtitle_timing_press_back_cancel">Nhấn Quay lại để hủy</string>
-    <string name="subtitle_timing_captured_at">Ghi nhận lúc %1$s</string>
-    <string name="subtitle_timing_capturing">Đang ghi nhận…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Cảnh khoả thân</string>

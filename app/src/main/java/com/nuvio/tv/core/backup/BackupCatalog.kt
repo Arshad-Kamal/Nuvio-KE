@@ -103,10 +103,15 @@ object BackupCatalog {
         profile("scout", tvOnly = true),
         // Spec 105 S4: MDBList ratings switch and sources (the key is the tracker's, below).
         profile("mdblist_ratings", tvOnly = true),
+        // Spec 163 F6: whether built-in Usenet is on (no secret; its logins are a per-profile secret below).
+        profile("builtin_sources", tvOnly = true),
         CatalogStore(MY_PHOTOS, BackupGroup.PROFILE, StoreKind.PHOTOS, tvOnly = true),
         // Per-profile secrets.
         CatalogStore("tracking_accounts", BackupGroup.PROFILE_SECRET, StoreKind.PROFILE_DATASTORE),
         CatalogStore("rating_posters", BackupGroup.PROFILE_SECRET, StoreKind.PROFILE_DATASTORE),
+        // Spec 163 B1b (D9): built-in Usenet logins, sealed with this TV's key on disk; opened into the PIN box on
+        // export and sealed again with the restoring TV's key at staging (DeviceSealedStore).
+        CatalogStore("usenet_accounts", BackupGroup.PROFILE_SECRET, StoreKind.PROFILE_DATASTORE),
         // This TV.
         device("device_player_settings"),
         device("device_local_player_prefs"),
@@ -119,6 +124,8 @@ object BackupCatalog {
         device("app_locale", StoreKind.SHARED_PREFS),
         device("livetv/hidden.json", StoreKind.TEXT_FILE),
         device("livetv/epg-overrides.json", StoreKind.TEXT_FILE),
+        // Spec 176 G1: provider ids learned from tuned addon streams, carried so a restore keeps the guides they matched.
+        device("livetv/learned-provider-ids.json", StoreKind.TEXT_FILE),
         // TV-wide secrets.
         CatalogStore("tmdb_api_key", BackupGroup.TV_SECRET, StoreKind.DATASTORE),
         CatalogStore("livetv/sources.json", BackupGroup.TV_SECRET, StoreKind.TEXT_FILE),
@@ -166,6 +173,9 @@ object BackupCatalog {
         "seen_version_name",
         "tip_links",
         "tip_attempt_ms",
+        // Spec 166 (tracking_accounts): WeTrakr rotates its refresh token on every refresh, so a restored copy is either
+        // spent (an older backup) or a twin whose next refresh revokes the other TV's sign-in. Sign in again instead.
+        "wetrakr",
     )
 
     /** Stores and files a backup never holds, by the name or `files/` path the guard finds, with why. */
@@ -189,19 +199,24 @@ object BackupCatalog {
         "member_catalogs" to "cache",
         "failed_releases" to "cache",
         "cw_enrichment" to "derived cache, deleted for restored profiles (R4)",
+        "calendar" to "cache (Spec 175 Simkl TV calendar, fetched again; deleted with its profile)",
         "catalog_rows_v1.json" to "cache (cacheDir)",
         "afr_fps_cache_v1.txt" to "cache",
         "content_filter_title_tags.json" to "cache (Spec 117 title tags, rebuilt from TMDB)",
         "cacert.pem" to "player TLS bundle, written by the app",
         "user-subtitle-fonts" to "the TV's own subtitle fonts (Spec 132 D3/733a0020: files stay on this TV)",
         "fonts" to "mpv's copy of the chosen subtitle font (Spec 132), rewritten at each mpv start",
+        "builtin-subtitle-fonts" to "copies of the app's own subtitle fonts (Spec 172 S1), rewritten from the APK",
         "torrserver" to "TorrServer runtime folder",
         "cs_extensions" to "legacy folder, deleted by LegacyFeatureDataCleanup",
         "report/playback-errors.json" to "diagnostics",
         "addon_tls/addon_cert_pins" to "device trust (certificate pins)",
         "network_privacy/access_headers.bin" to "Keystore-bound, not portable (D2)",
+        "builtin_sources_key" to "Spec 163 marker that this TV's built-in Usenet Keystore key exists: Keystore-bound, not portable",
         "simkl_app_id" to "this TV's Simkl app id (Spec 106 D9: a new device sets it up again; any change signs every profile out)",
+        "wetrakr_app_id" to "this TV's WeTrakr app key (Spec 166 D2: a new device sets it up again; any change signs every profile out)",
         "simkl_sync" to "Simkl snapshots (cache, pulled again) and pending marks (tied to this TV's Simkl grant, cleared on any change)",
+        "wetrakr_sync" to "WeTrakr snapshots (Spec 166 W1c: cache, pulled again) and pending marks (W1e); both tied to the profile's WeTrakr grant, cleared on any change",
         "mdblist_sync" to "MDBList snapshots (Spec 105 S2a: cache, pulled again; cleared on any key change) and the TVDB map cache " +
             "tvdb_maps.json (S6: app-wide, fetched again; kept across key changes) and the scores cache ratings.json (S4: app-wide, 12 h)",
         "livetv/channels.json" to "cache",

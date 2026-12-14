@@ -51,6 +51,23 @@ class ReportSecretSourcesTest {
     }
 
     @Test
+    fun `built-in source URLs count as stored URLs (Spec 163)`() {
+        val secrets = ReportSecretSources.assemble(
+            addonUrls = emptyList(),
+            namedAddons = emptyList(),
+            liveUrls = emptyList(),
+            accessHosts = emptyList(),
+            credentials = listOf("nzbKey123456", "news.example.net"),
+            xtreamLogins = emptyList(),
+            builtInUrls = listOf("https://indexer.example.org/api?apikey=q8w7e6r5t4"),
+        )
+        for (value in listOf("indexer.example.org", "q8w7e6r5t4", "nzbKey123456", "news.example.net")) {
+            assertTrue(value, value in secrets.knownValues)
+        }
+        assertTrue(secrets.addonHosts.isEmpty())
+    }
+
+    @Test
     fun `an Xtream login source's username and password count as credentials (Spec 109)`() {
         val secrets = ReportSecretSources.assemble(
             addonUrls = emptyList(),

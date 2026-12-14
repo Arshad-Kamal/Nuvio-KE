@@ -7,11 +7,17 @@ import com.nuvio.tv.domain.model.NonUsRatingBoards
 import com.nuvio.tv.domain.model.isRatingAllowed
 
 /**
- * Spec 64 D13: a title Detail does not open under [limit]. [rating] is the addon's US rating above
- * the limit, or null when it has none (absent, `NR`, or a TMDB fallback meta); a title blocked on
- * its non-US ratings also shows null, the unrated copy (Spec 102 D4).
+ * Spec 64 D13: a title Detail does not open under [limit]. [rating] is the addon's US rating, or null
+ * when it has none (absent, `NR`, or a TMDB fallback meta); a title blocked on its non-US ratings
+ * alone also shows null, the unrated copy (Spec 102 D4). [abroadAge] is set when the other countries'
+ * boards overrule [rating] (Spec 167 A, M1 stage a-block): the youngest age their tier covers, 10, 15 or 18.
  */
-data class DetailRatingBlock(val title: String, val rating: String?, val limit: ActiveRatingLimit)
+data class DetailRatingBlock(
+    val title: String,
+    val rating: String?,
+    val limit: ActiveRatingLimit,
+    val abroadAge: Int? = null
+)
 
 /**
  * The block for [meta] under [limit], or null when Detail may open it (always with no limit).
@@ -25,5 +31,17 @@ internal fun detailRatingBlock(meta: Meta, limit: ActiveRatingLimit?, fromTmdbFa
     val nonUsRatings = if (fromTmdbFallback) emptyMap() else meta.nonUsRatings
     if (isRatingAllowed(rating, limit.cap, nonUsRatings)) return null
     val usRating = ContentRatingCap.usRatingCode(rating) ?: NonUsRatingBoards.usCodeOf(nonUsRatings)
-    return DetailRatingBlock(title = meta.name, rating = usRating, limit = limit)
+    val overruled = ContentRatingCap.tierOf(usRating)?.let { ContentRatingCap.boardsOverrule(it, nonUsRatings) }
+    return DetailRatingBlock(title = meta.name, rating = usRating, limit = limit, abroadAge = overruled?.let(::minimumAge))
+}
+
+/**
+ * The youngest age [tier] covers by Spec 102 R2's age rule (10-14 TEENS, 15-17 MATURE, 18+ ADULTS_ONLY);
+ * null below TEENS, which an overrule (gap 2, never lowering) cannot reach.
+ */
+private fun minimumAge(tier: ContentRatingCap): Int? = when (tier) {
+    ContentRatingCap.ADULTS_ONLY -> 18
+    ContentRatingCap.MATURE -> 15
+    ContentRatingCap.TEENS -> 10
+    ContentRatingCap.OLDER_KIDS, ContentRatingCap.ALL_AGES -> null
 }

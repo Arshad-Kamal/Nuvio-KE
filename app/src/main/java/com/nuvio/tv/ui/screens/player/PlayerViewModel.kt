@@ -49,6 +49,7 @@ import com.nuvio.tv.core.player.ParallelRangeDataSource
 import com.nuvio.tv.core.player.PlaybackByteCounter
 import com.nuvio.tv.core.player.PlaybackConnectionEvents
 import com.nuvio.tv.core.player.PlaybackCpuClockSampler
+import com.nuvio.tv.core.player.showControlsTemporarily
 import com.nuvio.tv.core.player.PlaybackThermalSampler
 import com.nuvio.tv.core.player.PlaybackTimelineState
 import com.nuvio.tv.core.player.PlaybackVideoColorTransfer
@@ -75,8 +76,10 @@ import com.nuvio.tv.core.player.onEvent
 import com.nuvio.tv.core.player.onUserInteraction
 import com.nuvio.tv.core.player.pauseForLifecycle
 import com.nuvio.tv.core.player.resumeForLifecycle
+import com.nuvio.tv.core.player.reopenUsenetAfterBackground
 import com.nuvio.tv.core.player.scheduleHideControls
 import com.nuvio.tv.core.player.startInitialPlaybackIfNeeded
+import com.nuvio.tv.core.player.videoDynamicRangeKnown
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -102,6 +105,7 @@ class PlayerViewModel @Inject constructor(
     private val audioDelayRouteDataStore: AudioDelayRouteDataStore,
     private val torrentService: TorrentService,
     private val torrentSettings: TorrentSettings,
+    private val usenetPlayback: com.nuvio.tv.core.player.UsenetPlayback,
     private val trailerPlayerPool: com.nuvio.tv.core.player.TrailerPlayerPool,
     private val streamBadgePresentation: com.nuvio.tv.core.streams.StreamBadgePresentation,
     private val externalPlaybackTracker: com.nuvio.tv.core.player.ExternalPlaybackTracker,
@@ -110,6 +114,7 @@ class PlayerViewModel @Inject constructor(
     private val screensaverController: com.nuvio.tv.core.player.ScreensaverController,
     private val tvRecommendationManager: com.nuvio.tv.core.recommendations.TvRecommendationManager,
     private val watchCountDataStore: com.nuvio.tv.data.local.WatchCountDataStore,
+    userSubtitleFontStore: com.nuvio.tv.data.local.UserSubtitleFontStore,
     trackingProviderRegistry: com.nuvio.tv.core.tracking.TrackingProviderRegistry,
     playerScrobbleQueue: com.nuvio.tv.core.player.PlayerScrobbleQueue,
     savedStateHandle: SavedStateHandle
@@ -148,6 +153,7 @@ class PlayerViewModel @Inject constructor(
         audioDelayRouteDataStore = audioDelayRouteDataStore,
         torrentService = torrentService,
         torrentSettings = torrentSettings,
+        usenetPlayback = usenetPlayback,
         streamBadgePresentation = streamBadgePresentation,
         tvRecommendationManager = tvRecommendationManager,
         watchCountDataStore = watchCountDataStore,
@@ -167,6 +173,9 @@ class PlayerViewModel @Inject constructor(
      */
     val hideSourceNames: StateFlow<Boolean> =
         playerSettingsDataStore.hideSourceNames.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** Spec 172 S3: the fonts sent from a phone (Spec 132), for the Style view's Font row; null until read. */
+    val userSubtitleFonts: StateFlow<List<com.nuvio.tv.data.local.UserSubtitleFont>?> = userSubtitleFontStore.fonts
 
     fun saveStreamFilter(filter: com.nuvio.tv.core.stream.FacetFilter, name: String) {
         viewModelScope.launch { savedStreamFiltersDataStore.save(filter, name) }
@@ -268,9 +277,16 @@ class PlayerViewModel @Inject constructor(
      * fresh connection rather than the reused streaming one. Called from the
      * HUD effect's own 5 s loop, independent of the 1 Hz sample.
      */
-    suspend fun samplePing(): Long? = withContext(Dispatchers.IO) {
+    suspend fun samplePing(): Long? {
+        // Read on the main thread, which owns them.
         val url = runCatching { controller.getCurrentStreamUrl() }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: return@withContext null
+            ?.takeIf { it.isNotBlank() } ?: return null
+        // Spec 163 U5: the Usenet engine is on this TV; a connect to it times nothing.
+        if (url == controller.usenetSessionUrl) return null
+        return samplePingOf(url)
+    }
+
+    private suspend fun samplePingOf(url: String): Long? = withContext(Dispatchers.IO) {
         val uri = runCatching { URI(url) }.getOrNull() ?: return@withContext null
         val host = PlaybackConnectionEvents.resolvedHost() ?: uri.host ?: return@withContext null
         val port = when {
@@ -288,6 +304,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * Spec 163 U5: the Usenet engine's counters for the playing session, polled by the HUD effect's own loop while the
+     * panel shows; null (no request) when no Usenet session plays.
+     */
+    suspend fun sampleUsenetStats(): UsenetStatsSample? {
+        val url = controller.usenetSessionUrl ?: return null
+        if (url != runCatching { controller.getCurrentStreamUrl() }.getOrNull()) return null
+        // mpv's panel shows no rows (samplePlaybackStats): nothing to ask for.
+        if (controller.isUsingMpvEngine()) return null
+        return controller.usenetPlayback.liveStats(url)?.let { UsenetStatsSample(url, it) }
+    }
+
+    /**
      * One ~1 Hz sample for the live playback stats overlay (task 2.2 / nt26).
      * Called from a main-thread LaunchedEffect in PlayerScreen while the overlay
      * is visible; player state must be read on the application thread.
@@ -299,7 +327,8 @@ class PlayerViewModel @Inject constructor(
         displayRateOptions: Int?,
         displayModeWidth: Int?,
         displayModeHeight: Int?,
-        lastPingMs: Long?
+        lastPingMs: Long?,
+        usenetStats: UsenetStatsSample? = null
     ): PlaybackStatsSample {
         val engine = controller.currentInternalPlayerEngine
         val mpvActive = controller.isUsingMpvEngine() ||
@@ -439,7 +468,13 @@ class PlayerViewModel @Inject constructor(
         // redirector during TTFF, or a direct source) until then / when there
         // is no redirect.
         // Spec 49 D27 F4: the real host for every stream (no per-addon label).
-        (PlaybackConnectionEvents.resolvedHost() ?: host)?.let { rows += StatsRow("Server", it) }
+        // Spec 163 U5: the Usenet engine's loopback address names nothing; its news servers are in the Usenet section.
+        val engineStream = streamUrl != null && streamUrl == controller.usenetSessionUrl
+        if (engineStream) {
+            rows += StatsRow("Server", "This TV · Usenet engine")
+        } else {
+            (PlaybackConnectionEvents.resolvedHost() ?: host)?.let { rows += StatsRow("Server", it) }
+        }
         // URI.path is already percent-decoded; decoding again turned '+' into a space.
         val urlFileName = streamUrl
             ?.let { runCatching { URI(it).path }.getOrNull() }
@@ -494,7 +529,8 @@ class PlayerViewModel @Inject constructor(
                 format.sampleMimeType?.contains("dolby-vision") == true -> "Dolby Vision"
                 colorTransfer == C.COLOR_TRANSFER_ST2084 -> "HDR10 / PQ"
                 colorTransfer == C.COLOR_TRANSFER_HLG -> "HLG"
-                else -> "SDR"
+                videoDynamicRangeKnown(format.sampleMimeType, colorTransfer) -> "SDR"
+                else -> "Unknown"
             }
             rows += StatsRow("HDR", hdr)
             // P12: the container's colour description (transfer from the SPS when it is silent)
@@ -714,7 +750,8 @@ class PlayerViewModel @Inject constructor(
         }
 
         // Ping (TCP connect RTT, sampled every ~5 s by the HUD effect).
-        lastPingMs?.let { ping ->
+        // Not for the Usenet engine (this TV): an earlier stream's reading may still be in hand for up to 5 s.
+        lastPingMs?.takeUnless { engineStream }?.let { ping ->
             val dot = when {
                 ping <= t.PING_GOOD_MS -> StatsDot.GOOD
                 ping <= t.PING_WARN_MS -> StatsDot.WARN
@@ -788,6 +825,10 @@ class PlayerViewModel @Inject constructor(
             }
             rows += StatsRow("Pos. freeze", value, recencyDot(hud.positionStallCount, statsStallsIncreasedAtMs))
         }
+
+        // Spec 163 U5: the Usenet section, from the engine's counters (sampleUsenetStats).
+        // Only the playing session's: a poll of the one before a switch is dropped.
+        if (engineStream) usenetStats?.takeIf { it.url == streamUrl }?.let { rows += usenetStatsRows(it.stats) }
 
         // P2P (P20, P23): TorrServer's 1 s stats poll, mirrored into the controller's state.
         if (statsUi.isTorrentStream) {
@@ -1090,6 +1131,17 @@ class PlayerViewModel @Inject constructor(
         controller.scheduleHideControls()
     }
 
+    /**
+     * Shows the OSD and restarts its hide timer, without toggling it: calling it twice changes
+     * nothing, unlike [onEvent]'s `OnToggleControls` (Spec 177 D1). `onUserInteraction` first, so a
+     * pause overlay that came up behind the confirm panel goes away and a pending one is restarted:
+     * without it the overlay stays over the OSD and the return focus has nothing to land on.
+     */
+    fun showControls() {
+        controller.onUserInteraction()
+        controller.showControlsTemporarily()
+    }
+
     fun onUserInteraction() {
         controller.onUserInteraction()
     }
@@ -1111,6 +1163,9 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun resumeForLifecycle() {
+        // Spec 163 U3c: leaving the app stopped the Usenet engine; its release opens again and the player is rebuilt, which
+        // stands in for the resume (as its own background-failure rebuild does).
+        if (controller.reopenUsenetAfterBackground()) return
         controller.resumeForLifecycle()
     }
 
@@ -1157,6 +1212,12 @@ class PlayerViewModel @Inject constructor(
         resumePositionMs: Long,
         onResult: (Boolean) -> Unit
     ) {
+        // Spec 163 D25: a Usenet stream plays only here (the engine stops when the app leaves the foreground, F5).
+        if (controller.currentUsenetHandle != null) {
+            android.widget.Toast.makeText(context, com.nuvio.tv.R.string.player_usenet_external_refused, android.widget.Toast.LENGTH_LONG).show()
+            onResult(false)
+            return
+        }
         val url = controller.getCurrentStreamUrl()
         if (url.isBlank()) {
             onResult(false)

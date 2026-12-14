@@ -967,16 +967,10 @@
     <string name="settings_p2p_hide_stats_subtitle">Скрыть буфер, сиды, пиры и скорость загрузки во время воспроизведения</string>
     <string name="stream_filter_all">Все</string>
     <string name="player_sync_line">Строка синхронизации</string>
-    <string name="subtitle_timing_press_sync">Нажмите Синхронизация, когда услышите реплику.</string>
-    <string name="subtitle_timing_sync_button">Синхронизация</string>
     <string name="subtitle_timing_select_addon_first">Сначала выберите субтитры аддона.</string>
     <string name="subtitle_auto_sync_select_addon_track">Выберите дорожку субтитров аддона для автосинхронизации.</string>
     <string name="subtitle_auto_sync_applied">Синхронизация применена: %1$s</string>
     <string name="subtitle_timing_loading">Загрузка строк субтитров…</string>
-    <string name="subtitle_timing_no_lines_found">Строки субтитров не найдены в этом моменте.</string>
-    <string name="subtitle_timing_press_back_cancel">Нажмите Назад для отмены</string>
-    <string name="subtitle_timing_captured_at">Захвачено в %1$s</string>
-    <string name="subtitle_timing_capturing">Захват…</string>
     <string name="season_episode_format">С%1$d Э%2$d</string>
     <string name="audio_delay_label">Задержка аудио</string>
     <string name="audio_delay_range">Диапазон: от %1$.2fс до %2$.2fс</string>

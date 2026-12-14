@@ -49,6 +49,7 @@ import com.nuvio.tv.data.local.MyPhotoKind
 import com.nuvio.tv.data.remote.supabase.AvatarCatalogItem
 import com.nuvio.tv.data.remote.supabase.ProfileBackgroundCatalogItem
 import com.nuvio.tv.domain.contentfilter.FilterPack
+import com.nuvio.tv.domain.contentfilter.HiddenTitle
 import com.nuvio.tv.domain.model.ContentRatingCap
 import com.nuvio.tv.domain.model.ProfileBackgroundSelection
 import com.nuvio.tv.domain.model.ProfileLookPick
@@ -92,7 +93,8 @@ import com.nuvio.tv.ui.util.requestFocusAfterFrames
  * note, or nothing. Then Content filters (Spec 117 P9, sandbox `spec-117-content-filters` stages 1-4,
  * 6) per [contentFilterAccess]: a row opening [ContentFiltersPage] over the editor (its packs
  * [builtInPacks]; own-pack tags found with [tagSearch], null without a TMDB key; [filterPreview],
- * the primary's "Preview filters of" picker, Spec 122 D3), or a note.
+ * the primary's "Preview filters of" picker, Spec 122 D3; [hiddenTitles] as stored now and [onUnhide],
+ * written at once, Spec 167 C), or a note.
  * My photos (Spec 44, [library]) lead the Avatar tab and follow the bundled backgrounds on the
  * Background tab; holding OK or MENU on one opens [MyPhotoPanel]
  * ([photoUserNames] for its "Used by", [onRemovePhoto] for Remove). Add from phone leads My photos on
@@ -117,7 +119,9 @@ internal fun ProfileEditor(
     library: LocalLookLibrary,
     photoUserNames: (MyPhoto) -> List<String>,
     onRemovePhoto: (MyPhoto) -> Unit,
-    onAddFromPhone: () -> Unit
+    onAddFromPhone: () -> Unit,
+    hiddenTitles: List<HiddenTitle> = emptyList(),
+    onUnhide: ((HiddenTitle) -> Unit)? = null
 ) {
     val marquee = NuvioTheme.marquee
     val tokens = marquee.profiles
@@ -133,9 +137,17 @@ internal fun ProfileEditor(
     // Set when the panel closes: focus goes back to the row once the panel (which holds focus in) is gone.
     var returnToRatingRow by remember { mutableStateOf(false) }
     val ratingRowFocus = remember { FocusRequester() }
-    // Set when the My photo panel closes: focus goes back into the picker, to the held tile (its restorer).
+    // Set when the My photo panel closes: focus goes back to the held tile, or Add from phone after a
+    // Remove (null id), requested directly: a request through the picker's restorers was redirected to
+    // the Avatar chip on the Shield (Spec 144 F20). The picker itself only if that tile is gone.
     var returnToPicker by remember { mutableStateOf(false) }
     val pickerFocus = remember { FocusRequester() }
+    val returnFocus = remember { FocusRequester() }
+    var returnPhotoId by remember { mutableStateOf<String?>(null) }
+    val holdPhoto = { photo: MyPhoto ->
+        heldPhoto = photo
+        returnPhotoId = photo.id
+    }
     var filtersPageOpen by remember { mutableStateOf(false) }
     var returnToFiltersRow by remember { mutableStateOf(false) }
     val filtersRowFocus = remember { FocusRequester() }
@@ -176,7 +188,7 @@ internal fun ProfileEditor(
     }
     LaunchedEffect(returnToPicker) {
         if (returnToPicker) {
-            pickerFocus.requestFocusAfterFrames()
+            if (!returnFocus.requestFocusAfterFrames()) pickerFocus.requestFocusAfterFrames()
             returnToPicker = false
         }
     }
@@ -308,8 +320,10 @@ internal fun ProfileEditor(
                         draft = draft,
                         avatarCatalog = avatarCatalog,
                         photos = library.avatars,
-                        onPhotoLongPress = { heldPhoto = it },
-                        onAddFromPhone = onAddFromPhone
+                        onPhotoLongPress = holdPhoto,
+                        onAddFromPhone = onAddFromPhone,
+                        returnFocus = returnFocus,
+                        returnPhotoId = returnPhotoId
                     )
                     ProfileEditorTab.Background -> {
                         ProfileBackgroundPicker(
@@ -329,8 +343,10 @@ internal fun ProfileEditor(
                                 draft.toggleLocalBackground(ProfileLookPick.Photo(photo.id))
                             },
                             onPickFocused = draft::focusBackground,
-                            onPhotoLongPress = { heldPhoto = it },
+                            onPhotoLongPress = holdPhoto,
                             onAddFromPhone = onAddFromPhone,
+                            returnFocus = returnFocus,
+                            returnPhotoId = returnPhotoId,
                             // Before the scroll: the restorer applies to its focus target (the last tile comes back).
                             modifier = Modifier.weight(1f, fill = false).focusRestorer().verticalScroll(rememberScrollState())
                         )
@@ -359,6 +375,7 @@ internal fun ProfileEditor(
                 closePanel()
             },
             onRemove = {
+                returnPhotoId = null
                 closePanel()
                 onRemovePhoto(photo)
             },
@@ -382,7 +399,9 @@ internal fun ProfileEditor(
                 filtersPageOpen = false
                 returnToFiltersRow = true
             },
-            preview = filterPreview
+            preview = filterPreview,
+            hiddenTitles = hiddenTitles,
+            onUnhide = onUnhide
         )
     }
 
@@ -429,7 +448,9 @@ private fun ColumnScope.AvatarColumn(
     avatarCatalog: List<AvatarCatalogItem>,
     photos: List<MyPhoto>,
     onPhotoLongPress: (MyPhoto) -> Unit,
-    onAddFromPhone: () -> Unit
+    onAddFromPhone: () -> Unit,
+    returnFocus: FocusRequester,
+    returnPhotoId: String?
 ) {
     val marquee = NuvioTheme.marquee
     var addFocused by remember { mutableStateOf(false) }
@@ -446,7 +467,9 @@ private fun ColumnScope.AvatarColumn(
         modifier = Modifier.weight(1f, fill = false),
         onPhotoLongPress = { onPhotoLongPress(it.photo) },
         onAddFromPhone = onAddFromPhone,
-        onAddFromPhoneFocused = { addFocused = it }
+        onAddFromPhoneFocused = { addFocused = it },
+        returnFocus = returnFocus,
+        returnPhotoId = returnPhotoId
     )
     val focused = draft.focusedTile
     if (addFocused) {

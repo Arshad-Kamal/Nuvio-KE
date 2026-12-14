@@ -700,16 +700,10 @@
     <string name="playback_show_loading_status">Betöltési állapot megjelenítése</string>
     <string name="playback_show_loading_status_sub">Részletes folyamat megjelenítése a lejátszó betöltése közben.</string>
     <string name="player_sync_line">Szinkronizálás sora</string>
-    <string name="subtitle_timing_press_sync">Nyomd meg a Szinkronizálást, amikor hallasz egy párbeszédet.</string>
-    <string name="subtitle_timing_sync_button">Szinkronizálás</string>
     <string name="subtitle_timing_select_addon_first">Először válassz egy külső feliratsávot.</string>
     <string name="subtitle_auto_sync_select_addon_track">Válassz egy külső feliratsávot az automatikus szinkronizáláshoz.</string>
     <string name="subtitle_auto_sync_applied">Szinkronizálva: %1$s</string>
     <string name="subtitle_timing_loading">Feliratsorok betöltése…</string>
-    <string name="subtitle_timing_no_lines_found">Nem találhatók feliratsorok ezen a ponton.</string>
-    <string name="subtitle_timing_press_back_cancel">Nyomd meg a Vissza gombot a megszakításhoz</string>
-    <string name="subtitle_timing_captured_at">Rögzítve: %1$s</string>
-    <string name="subtitle_timing_capturing">Rögzítés…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Meztelenség</string>

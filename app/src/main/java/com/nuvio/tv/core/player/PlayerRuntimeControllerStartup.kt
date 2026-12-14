@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.player
 
 import com.nuvio.tv.core.util.safeHost
+import com.nuvio.tv.core.util.MemoryDiagnostics
 import com.nuvio.tv.core.util.TtffTrace
 import android.app.Activity
 import android.os.SystemClock
@@ -32,12 +33,19 @@ internal fun PlayerRuntimeController.startInitialPlaybackIfNeeded() {
             "S${currentSeason ?: "-"}E${currentEpisode ?: "-"} infoHash=${infoHash != null} " +
             "startFromBeginning=${navigationArgs.startFromBeginning} streamName=${streamName ?: "n/a"}"
     TtffTrace.mirror(startRequestLine)
+    // Spec 149 L3: memory as playback starts (figures only, tag NuvioMem).
+    MemoryDiagnostics.snapshot("play_start")
     Log.d(
         "PlayerStartup",
         "startInitialPlayback: infoHash=$infoHash host=${currentStreamUrl.safeHost()} " +
             "urlHash=${currentStreamUrl.hashCode().toUInt().toString(16)}"
     )
     val loadSavedProgress = !startFromBeginningPending
+    // Spec 163 U3c: a built-in Usenet row's target opens in the engine first.
+    usenetHandleOf(initialStreamUrl)?.let { handle ->
+        launchUsenetStream(handle, loadSavedProgress)
+        return
+    }
     if (infoHash != null && !initialStreamUrl.startsWith("http")) {
         launchTorrentStream(
             infoHash = infoHash,

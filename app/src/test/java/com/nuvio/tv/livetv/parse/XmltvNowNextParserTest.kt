@@ -164,6 +164,23 @@ class XmltvNowNextParserTest {
     }
 
     @Test
+    fun `the earliest valid after-window programme wins whatever the file order (Spec 179 P205)`() {
+        val h = 60L * 60 * 1000
+        fun p(start: Long, stop: String, title: String) =
+            "<programme channel=\"c\" start=\"${xt(start)}\" stop=\"$stop\"><title>$title</title></programme>"
+        val doc = "<tv>" +
+            p(now + 3 * h, xt(now + 4 * h), "A") +
+            p(now + 5 * h, "garbage", "Later, unreadable stop") +
+            p(now + 2 * h, xt(now + 2 * h), "Earlier, empty") +
+            p(now + 4 * h, xt(now + 5 * h), "Later") +
+            p(now + 2 * h, xt(now + 3 * h), "B") +
+            p(now + 2 * h, xt(now + 4 * h), "Same start, seen later") +
+            "</tv>"
+        val s = parser.parse(doc.byteInputStream(), now, lookAheadMs = h)
+        assertEquals(listOf("B"), s.programmes.getValue("c").map { it.title })
+    }
+
+    @Test
     fun `per-channel cap keeps the earliest programmes of an unsorted feed`() {
         val cap = XmltvNowNextParser.MAX_PROGRAMMES_PER_CHANNEL
         val body = buildString {

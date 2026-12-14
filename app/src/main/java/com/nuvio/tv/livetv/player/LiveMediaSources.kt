@@ -31,6 +31,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -49,6 +50,56 @@ internal object LiveMediaSources {
     const val CONNECT_TIMEOUT_MS = 4_000L
     const val READ_TIMEOUT_MS = 8_000L
     private const val SNIFF_BYTES = 512L
+    // 64 entries covers an active channel-surfing session (~a few KiB); 5 min avoids repeat sniffs while zapping without hiding format changes for long.
+    internal const val SNIFF_CACHE_MAX_ENTRIES = 64
+    internal const val SNIFF_CACHE_TTL_MS = 5 * 60 * 1_000L
+
+    private data class SniffCacheKey(
+        val url: String,
+        val headers: List<Pair<String, String>>
+    ) {
+        // Memory-only key; redact toString so credentials/tokens in headers never leak (KT-SEC-02).
+        override fun toString(): String = "SniffCacheKey"
+    }
+
+    private class SniffCacheEntry(val mimeType: String?, val storedAtMs: Long)
+
+    private sealed interface SniffResult {
+        /** Positive format signal from a 2xx response; [mimeType] is null for MPEG-TS progressive. */
+        data class Definite(val mimeType: String?) : SniffResult
+        /** Network, non-2xx, invalid-URL, or inconclusive 2xx response; returns null without caching. */
+        data object Uncached : SniffResult
+    }
+
+    // Memory-only LRU cache (URLs and headers may carry credentials; never logged or persisted).
+    private val sniffCache = object : LinkedHashMap<SniffCacheKey, SniffCacheEntry>(SNIFF_CACHE_MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SniffCacheKey, SniffCacheEntry>?): Boolean =
+            size > SNIFF_CACHE_MAX_ENTRIES
+    }
+
+    private fun sniffCacheKey(request: LiveRequest): SniffCacheKey = SniffCacheKey(
+        url = request.url,
+        headers = request.headers.entries
+            .map { (name, value) -> name.lowercase(Locale.ROOT) to value }
+            .sortedWith(compareBy<Pair<String, String>>({ it.first }, { it.second }))
+    )
+
+    private fun cachedSniff(key: SniffCacheKey, nowMs: Long): SniffCacheEntry? = synchronized(sniffCache) {
+        val entry = sniffCache[key] ?: return null
+        if (nowMs - entry.storedAtMs >= SNIFF_CACHE_TTL_MS) {
+            sniffCache.remove(key)
+            return null
+        }
+        entry
+    }
+
+    private fun cacheSniff(key: SniffCacheKey, mimeType: String?, nowMs: Long) = synchronized(sniffCache) {
+        sniffCache[key] = SniffCacheEntry(mimeType, nowMs)
+    }
+
+    internal fun clearSniffCache() = synchronized(sniffCache) {
+        sniffCache.clear()
+    }
 
     /** A stream ready to play: URL without `user:pass@`, sanitized headers (Basic auth added). */
     data class LiveRequest(val url: String, val headers: Map<String, String>)
@@ -90,58 +141,74 @@ internal object LiveMediaSources {
             .build()
 
     /**
-     * The stream's mime type from its URL, else (extension-less URLs, D7) from one GET: progressive
-     * when the body starts as MPEG-TS (Spec 90 L2), else an HLS or DASH Content-Type, else the
-     * first [SNIFF_BYTES] (`#EXTM3U`, MPD), else the redirect target's extension. Null means progressive (TsExtractor and friends sniff the bytes themselves); a
-     * failed sniff is null too, and the player's own load then reports the real error. An
-     * extension-less Xtream live URL the URL itself does not type is MPEG-TS without the sniff
-     * (Spec 78 D3): no extra connection for a panel to count against the account.
+     * The stream's mime type from its URL, else (extension-less URLs, D7) from one GET (cached in
+     * memory for [SNIFF_CACHE_TTL_MS], Spec 179 P214): progressive when the body starts as MPEG-TS
+     * (Spec 90 L2), else an HLS or DASH Content-Type, else the first [SNIFF_BYTES] (`#EXTM3U`,
+     * MPD), else the redirect target's extension. Null means progressive (TsExtractor and friends
+     * sniff the bytes themselves); a failed or inconclusive sniff is null too (not cached), and the
+     * player's own load then reports the real error. An extension-less Xtream live URL the URL itself
+     * does not type is MPEG-TS without the sniff (Spec 78 D3): no extra connection for a panel to
+     * count against the account.
      */
-    suspend fun resolveMimeType(request: LiveRequest, client: OkHttpClient): String? {
+    suspend fun resolveMimeType(
+        request: LiveRequest,
+        client: OkHttpClient,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    ): String? {
         if (isRtsp(request.url)) return null
-        return PlayerMediaSourceFactory.inferMimeType(request.url, null)
-            ?: if (XtreamUrls.isBareLive(request.url)) null else sniffMimeType(request, client)
+        PlayerMediaSourceFactory.inferMimeType(request.url, null)?.let { return it }
+        if (XtreamUrls.isBareLive(request.url)) return null
+        val key = sniffCacheKey(request)
+        cachedSniff(key, nowMs())?.let { return it.mimeType }
+        return when (val result = sniffMimeType(request, client)) {
+            is SniffResult.Definite -> {
+                cacheSniff(key, result.mimeType, nowMs())
+                result.mimeType
+            }
+            SniffResult.Uncached -> null
+        }
     }
 
-    private suspend fun sniffMimeType(request: LiveRequest, client: OkHttpClient): String? {
+    private suspend fun sniffMimeType(request: LiveRequest, client: OkHttpClient): SniffResult {
         val httpRequest = try {
             Request.Builder().url(request.url).apply {
                 request.headers.forEach { (name, value) -> header(name, value) }
                 PlayerMediaSourceFactory.defaultUserAgentUnlessSet(request.headers)?.let { header("User-Agent", it) }
             }.build()
         } catch (_: IllegalArgumentException) {
-            return null
+            return SniffResult.Uncached
         }
         val call = client.newCall(httpRequest)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resume(null)
+                    continuation.resume(SniffResult.Uncached)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    val mime = try {
+                    val result = try {
                         response.use(::mimeFromResponse)
                     } catch (_: IOException) {
-                        null
+                        SniffResult.Uncached
                     }
-                    continuation.resume(mime)
+                    continuation.resume(result)
                 }
             })
         }
     }
 
-    private fun mimeFromResponse(response: Response): String? {
-        if (!response.isSuccessful) return null
+    private fun mimeFromResponse(response: Response): SniffResult {
+        if (!response.isSuccessful) return SniffResult.Uncached
         // peekBody waits for SNIFF_BYTES or the end of the body, so a short first read cannot hide them.
         val bytes = response.peekBody(SNIFF_BYTES).bytes()
         // An MPEG-TS body is progressive whatever its Content-Type claims (Spec 90 L2).
-        if (HlsRepair.isTs(bytes)) return null
-        adaptive(PlayerMediaSourceFactory.normalizeMimeType(response.header("Content-Type")))?.let { return it }
+        if (HlsRepair.isTs(bytes)) return SniffResult.Definite(null)
+        adaptive(PlayerMediaSourceFactory.normalizeMimeType(response.header("Content-Type")))?.let { return SniffResult.Definite(it) }
         val head = String(bytes, Charsets.UTF_8)
-        PlayerMediaSourceFactory.sniffManifestMimeType(head)?.let { return it }
-        return adaptive(PlayerMediaSourceFactory.inferMimeType(response.request.url.toString(), null))
+        PlayerMediaSourceFactory.sniffManifestMimeType(head)?.let { return SniffResult.Definite(it) }
+        adaptive(PlayerMediaSourceFactory.inferMimeType(response.request.url.toString(), null))?.let { return SniffResult.Definite(it) }
+        return SniffResult.Uncached
     }
 
     /** Only the adaptive answers matter here: anything else plays as progressive anyway. */
@@ -220,7 +287,7 @@ internal object LiveMediaSources {
 
     /**
      * The session manager for a licensed stream (Spec 74 S2b) from its [licenceSource]. The licence
-     * request uses its own client (the live timeouts) without the stream's Authorization interceptor,
+     * request uses its own client (the live timeouts) without the stream's redirect header interceptor,
      * and the live fail-fast policy: a licence 4xx hands over to the ladder at once instead of three
      * retries. [drm] must be [supported].
      */

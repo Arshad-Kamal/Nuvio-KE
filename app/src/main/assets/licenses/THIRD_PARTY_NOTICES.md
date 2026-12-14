@@ -26,7 +26,8 @@ Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/ope
 SIL Open Font License 1.1 (`OFL-1.1_OpenSans.txt`). Unmodified.
 
 **libass fallback fonts** (`res/raw/libass_fallback_regular.ttf`, `libass_fallback_bold.ttf`, the ASS/SSA subtitle
-fallback for Latin, Greek and Cyrillic). Modified Version of Open Sans 3.003 above, same copyright and licence:
+fallback for Latin, Greek and Cyrillic). Modified Version of Open Sans 3.003 above, same copyright and licence,
+SIL Open Font License 1.1 (`OFL-1.1_OpenSans.txt`):
 static instances at weight 400 and 700, subset to Latin, Latin Extended, Greek, Cyrillic and combining marks,
 family renamed `sans-serif`.
 
@@ -83,7 +84,19 @@ Copyright YouROK and the TorrServer contributors
 GPL-3.0 (`GPL-3.0.txt`). Source: https://github.com/YouROK/TorrServer/tree/MatriX.141
 The official release binaries, unmodified apart from UPX compression; shipped as `libtorrserver.so`.
 
-**nextlib-mediainfo** (from nextlib 1.9.1-0.11.0)
+**Nuvio Usenet engine** (commit `b10299213fa8d9c04bd54c1c7db3250b98ea6d39`, release `usenet-native-cbd2eff07c6471de`)
+Copyright the NuvioTV Usenet engine contributors (provenance and adapted code: `usenet-engine/NOTICE.md`)
+GPL-3.0 (`GPL-3.0.txt`). Source: https://github.com/NuvioMedia/nuvio-usenet-engine/tree/b10299213fa8d9c04bd54c1c7db3250b98ea6d39
+The official release binaries for armeabi-v7a and arm64-v8a, unmodified (SHA-256 pinned); shipped as
+`libnuvio_usenet.so`, run only while built-in Usenet is on. Built with Go 1.27.2 and NDK r29. Its Go modules (versions
+in the source's `go.mod`) and their notices, all in `usenet-engine/`: AltMount (MIT, adapted code), javi11/nntppool,
+javi11/nzbparser, mnightingale/rapidyenc and animetosho/rapidyenc (MIT / public domain), dlclark/regexp2 (MIT),
+javi11/rardecode, javi11/sevenzip, bodgit/plumbing, bodgit/windows, klauspost/compress, pierrec/lz4, ulikunitz/xz (BSD),
+andybalholm/brotli (MIT), spf13/afero and go4.org (Apache-2.0), hashicorp/golang-lru v2.0.7 (MPL-2.0, source:
+https://github.com/hashicorp/golang-lru/tree/v2.0.7), golang.org/x/net, x/sync, x/text and the Go standard library (BSD),
+the NDK's LLVM runtime (Apache-2.0 with LLVM exceptions).
+
+**nextlib-mediainfo** 1.9.1-0.11.0 (from nextlib)
 Copyright Anil Beesetti and the nextlib contributors
 GPL-3.0 (`GPL-3.0.txt`). Upstream source: https://github.com/anilbeesetti/nextlib (tag `v1.9.1-0.11.0`).
 This build is one `libmediainfo.so` with FFmpeg linked statically, built by this repository's
@@ -187,6 +200,14 @@ Apache-2.0 (`Apache-2.0.txt`). Upstream: https://github.com/androidx/media
 Modified: relocated into the app and extended (Dolby Vision sample rewriting, chapters); each file taken from Media3
 says so in its header.
 
+**ICU4J** 78.3 (`CharsetRecog_sbcs`, ported to `app/src/main/java/com/nuvio/tv/core/player/SubtitleNgramScorer.kt`)
+Copyright © 2016 and later: Unicode, Inc. and others. Copyright (C) 2005-2013, International Business Machines
+Corporation and others.
+Unicode-3.0 and the ICU 1.8.1-57.1 license (`Unicode-3.0_ICU.txt`). Upstream: https://github.com/unicode-org/icu
+Modified: the n-gram scorer and the windows-1251, KOI8-R, ISO-8859-7 (Greek), ISO-8859-8 (Hebrew, logical order)
+and windows-1256 tables ported to Kotlin; a windows-1253 byte map derived from the ISO-8859-7 one; a score that
+counts only trigrams holding a non-ASCII byte.
+
 ## Java libraries
 
 **Jakarta Dependency Injection** 2.0.1 (`jakarta.inject-api`, via Dagger/Hilt)
@@ -202,7 +223,7 @@ MIT (`fluentui-emoji-LICENSE.txt`). Source: https://github.com/microsoft/fluentu
 
 **Tears of Steel** still (`settings_subtitle_preview.jpg`, the subtitle preview background)
 (CC) Blender Foundation | mango.blender.org
-Creative Commons Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/). Modified: cropped to 1280 x 232
+Creative Commons Attribution 3.0 (`CC-BY-3.0.txt`; https://creativecommons.org/licenses/by/3.0/). Modified: cropped to 1280 x 232
 from "Tears of Steel frame 01 2a" (https://commons.wikimedia.org/wiki/File:Tears_of_Steel_frame_01_2a.jpg).
 
 ## Data

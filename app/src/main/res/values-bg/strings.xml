@@ -657,16 +657,10 @@
     <string name="playback_show_loading_status">Показвай статус на зареждане</string>
     <string name="playback_show_loading_status_sub">Показвай стъпка по стъпка прогреса, докато плейърът се инициализира.</string>
     <string name="player_sync_line">Синхронизирай линия</string>
-    <string name="subtitle_timing_press_sync">Натисни Sync, когато чуеш реплика от диалога.</string>
-    <string name="subtitle_timing_sync_button">Sync</string>
     <string name="subtitle_timing_select_addon_first">Първо избери субтитърна писта от добавка.</string>
     <string name="subtitle_auto_sync_select_addon_track">Избери субтитърна писта от добавка, за да използваш Auto Sync.</string>
     <string name="subtitle_auto_sync_applied">Синхронизацията е приложена: %1$s</string>
     <string name="subtitle_timing_loading">Зареждане на субтитърни линии…</string>
-    <string name="subtitle_timing_no_lines_found">Не са намерени субтитърни линии около този момент.</string>
-    <string name="subtitle_timing_press_back_cancel">Натисни Назад за отказ</string>
-    <string name="subtitle_timing_captured_at">Заснето в %1$s</string>
-    <string name="subtitle_timing_capturing">Заснемане…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Голи сцени</string>

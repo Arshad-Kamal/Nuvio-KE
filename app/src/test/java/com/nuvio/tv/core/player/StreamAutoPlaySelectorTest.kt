@@ -18,7 +18,8 @@ class StreamAutoPlaySelectorTest {
         installedAddonNames = setOf("AddonA", "AddonB"),
         selectedAddons = emptySet(),
         preferredBingeGroup = null,
-        hiddenKeys = emptySet()
+        hiddenKeys = emptySet(),
+        p2pEnabled = true
     )
 
     @Test
@@ -518,6 +519,22 @@ class StreamAutoPlaySelectorTest {
         assertEquals(http, pick(hashlessMagnet, hashlessTorrent, http, mode = StreamAutoPlayMode.REGEX_MATCH))
         assertEquals(hashed, pick(hashlessMagnet, hashed, http))
         assertNull(pick(hashlessMagnet, hashlessTorrent))
+    }
+
+    // Spec 163 U3c: a built-in Usenet row opens its release target in the player, so auto-play may pick it.
+    @Test
+    fun `a built-in Usenet row can be auto-selected`() {
+        val usenet = stream(addonName = "Usenet", name = "Usenet 2160p · Geek")
+            .copy(usenet = com.nuvio.tv.domain.model.UsenetRow("0123456789abcdef0123456789abcdef", 0L, "Geek"))
+        val picked = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = listOf(usenet),
+            mode = StreamAutoPlayMode.FIRST_STREAM,
+            regexPattern = "",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = emptySet(),
+            selectedAddons = emptySet()
+        )
+        assertEquals(usenet, picked)
     }
 
     private fun stream(

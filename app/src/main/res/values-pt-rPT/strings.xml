@@ -620,16 +620,10 @@
     <string name="playback_show_loading_status">Mostrar estado de carregamento</string>
     <string name="playback_show_loading_status_sub">Exibir o progresso passo a passo enquanto o leitor está a inicializar.</string>
     <string name="player_sync_line">Linha de Sincronia</string>
-    <string name="subtitle_timing_press_sync">Carrega em Sincronizar quando ouvires uma linha de diálogo.</string>
-    <string name="subtitle_timing_sync_button">Sincronizar</string>
     <string name="subtitle_timing_select_addon_first">Seleciona primeiro uma faixa de legendas de um addon.</string>
     <string name="subtitle_auto_sync_select_addon_track">Seleciona uma faixa de legendas de um addon para utilizar a Sincronização Automática.</string>
     <string name="subtitle_auto_sync_applied">Sincronia aplicada: %1$s</string>
     <string name="subtitle_timing_loading">A carregar linhas de legenda…</string>
-    <string name="subtitle_timing_no_lines_found">Não foram encontradas linhas de legenda perto deste momento.</string>
-    <string name="subtitle_timing_press_back_cancel">Carrega em Voltar para cancelar.</string>
-    <string name="subtitle_timing_captured_at">Capturado às %1$s</string>
-    <string name="subtitle_timing_capturing">A capturar…</string>
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nudez</string>
     <string name="parental_violence">Violência</string>

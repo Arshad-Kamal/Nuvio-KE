@@ -35,11 +35,36 @@ enum class ContentRatingCap(val storageKey: String, val ratings: Set<String>) {
         }
 
         /**
-         * The tier [isRatingAllowed] decides on (Spec 102 R1): the US [rating], else a known US code inside
-         * [nonUsRatings], else [NonUsRatingBoards.tierOf] the non-US boards; null when none places it.
+         * The tier [isRatingAllowed] decides on (Spec 102 R1 as amended by Spec 167 A): the US [rating],
+         * else a known US code inside [nonUsRatings], unless the non-US boards' median
+         * ([NonUsRatingBoards.medianTierOf]) sits [BOARD_OVERRULE_GAP]+ tiers above it, which then wins;
+         * with no known US code, [NonUsRatingBoards.tierOf] the boards; null when none places it.
          */
-        fun effectiveTierOf(rating: String?, nonUsRatings: Map<String, String>): ContentRatingCap? =
-            usTierOf(rating, nonUsRatings) ?: NonUsRatingBoards.tierOf(nonUsRatings)
+        fun effectiveTierOf(rating: String?, nonUsRatings: Map<String, String>): ContentRatingCap? {
+            val us = usTierOf(rating, nonUsRatings) ?: return NonUsRatingBoards.tierOf(nonUsRatings)
+            return boardsOverrule(us, nonUsRatings) ?: us
+        }
+
+        /**
+         * The boards' median tier when it overrules the known US tier [us] (Spec 167 A), else null. The
+         * median, not the strictest board, so one harsh board cannot raise a title.
+         */
+        fun boardsOverrule(us: ContentRatingCap, nonUsRatings: Map<String, String>): ContentRatingCap? {
+            if (!canBeOverruled(us) || nonUsRatings.isEmpty()) return null
+            val median = NonUsRatingBoards.medianTierOf(nonUsRatings) ?: return null
+            return median.takeIf { it.ordinal - us.ordinal >= BOARD_OVERRULE_GAP }
+        }
+
+        /** Whether any boards' median could overrule [us] ([BOARD_OVERRULE_GAP] tiers above it fit on the ladder). */
+        fun canBeOverruled(us: ContentRatingCap): Boolean = us.ordinal + BOARD_OVERRULE_GAP <= entries.last().ordinal
+
+        /**
+         * Spec 167 A (Arshad Q1, 2026-11-30: "2 or more levels"): how many tiers above the US tier the
+         * boards' median must sit to overrule it. The
+         * catalog disk cache stores maps already dropped against this gap (`readCertifications`): lowering
+         * it, or changing [NonUsRatingBoards]' tables, needs a `CatalogRepositoryImpl` disk cache format bump.
+         */
+        private const val BOARD_OVERRULE_GAP = 2
 
         /** R1 alone: the US [rating], else a known US code inside [nonUsRatings]; null when neither is known. */
         fun usTierOf(rating: String?, nonUsRatings: Map<String, String>): ContentRatingCap? =
@@ -55,7 +80,8 @@ enum class ContentRatingCap(val storageKey: String, val ratings: Set<String>) {
  * cap an unplaceable rating is hidden (fail closed, Spec 64 D1). [rating] must be a US-board value
  * (the addon's `app_extras.certification`): a bare code cannot say which board issued it, and
  * several non-US boards reuse US spellings ("PG", "G"). Non-US codes arrive only keyed by country
- * in [nonUsRatings] (`app_extras.certifications`), read when [rating] is unknown (Spec 102).
+ * in [nonUsRatings] (`app_extras.certifications`), read when [rating] is unknown (Spec 102) or to
+ * cross-check a known one (Spec 167 A, [ContentRatingCap.effectiveTierOf]).
  */
 fun isRatingAllowed(
     rating: String?,

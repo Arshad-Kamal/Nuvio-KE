@@ -10,6 +10,7 @@ URL, its commit for git fetches, and the SHA-256 of the tarball). Needs git. pyt
 """
 import hashlib
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -19,6 +20,8 @@ import urllib.request
 from pathlib import Path
 
 GH = "https://github.com/{}/archive/{}.tar.gz"
+# libnuvio_usenet.so (GPL-3.0, Spec 163): the commit the APK's pinned engine was built from (native/usenet/engine.json)
+USENET = json.loads((Path(__file__).resolve().parent.parent / "native" / "usenet" / "engine.json").read_text())
 GIT = "git"  # (name, GIT, repo URL, tag or full commit): fetched with submodules
 COMPONENTS = [
     # app/libs: lib-decoder-ffmpeg (LGPL FFmpeg) and nextlib-mediainfo (GPL nextlib + its static FFmpeg / mbedTLS)
@@ -28,6 +31,8 @@ COMPONENTS = [
     ("mbedtls-3.4.1", GH.format("Mbed-TLS/mbedtls", "v3.4.1")),
     # libtorrserver.so (GPL-3.0)
     ("torrserver-MatriX.141", GH.format("YouROK/TorrServer", "MatriX.141")),
+    # libnuvio_usenet.so (GPL-3.0): the engine at the pinned commit; its Go modules are named in its go.mod / go.sum
+    (f"nuvio-usenet-engine-{USENET['commit'][:12]}", GH.format(USENET["repository"], USENET["commit"])),
     # mpv-android-lib 0.1.12 (GPL-3.0 build): its build scripts and every library they link
     ("mpv-android-buildscripts-v0.1.12", GH.format("abdallahmehiz/mpv-android", "v0.1.12")),
     ("mpv-76a5eba99173", GH.format("mpv-player/mpv", "76a5eba991733f41310912c79c60f6c565a77cc9")),

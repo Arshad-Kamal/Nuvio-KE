@@ -193,13 +193,20 @@ class WatchProgressPreferences @Inject constructor(
      * Get watch progress for a specific content item
      */
     fun getProgress(contentId: String, profileId: Int = profileManager.activeProfileId.value): Flow<WatchProgress?> {
+        // Spec 180 S4: both buckets read in place (no merged copy), off the collector's thread, and
+        // emitted only when this title's answer changed.
         return progressSnapshots(profileId).map { snapshot ->
-            val map = mergeWatchProgressBuckets(snapshot.recent, snapshot.archive)
             // Try direct key first (movies), then find latest episode entry (series).
-            map[contentId] ?: map.values
-                .filter { it.contentId == contentId }
-                .maxByOrNull { it.lastWatched }
-        }
+            snapshot.recent[contentId] ?: snapshot.archive[contentId] ?: run {
+                // The first entry with the newest lastWatched in merged order, as maxByOrNull picked.
+                var latest: WatchProgress? = null
+                forEachMergedProgress(snapshot.recent, snapshot.archive) {
+                    val best = latest
+                    if (it.contentId == contentId && (best == null || it.lastWatched > best.lastWatched)) latest = it
+                }
+                latest
+            }
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
     }
 
     /**
@@ -216,12 +223,16 @@ class WatchProgressPreferences @Inject constructor(
      * Get all episode progress for a series
      */
     fun getAllEpisodeProgress(contentId: String, profileId: Int = profileManager.activeProfileId.value): Flow<Map<Pair<Int, Int>, WatchProgress>> {
+        // Spec 180 S4: as getProgress; a later entry for the same episode wins, as associateBy did.
         return progressSnapshots(profileId).map { snapshot ->
-            val map = mergeWatchProgressBuckets(snapshot.recent, snapshot.archive)
-            map.values
-                .filter { it.contentId == contentId && it.season != null && it.episode != null }
-                .associateBy { (it.season!! to it.episode!!) }
-        }
+            val episodes = LinkedHashMap<Pair<Int, Int>, WatchProgress>()
+            forEachMergedProgress(snapshot.recent, snapshot.archive) {
+                val season = it.season
+                val episode = it.episode
+                if (it.contentId == contentId && season != null && episode != null) episodes[season to episode] = it
+            }
+            episodes
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
     }
 
     /**

@@ -20,9 +20,11 @@ import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
+import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
 import com.nuvio.tv.data.local.FrameRateMatchingMode
 import com.nuvio.tv.data.local.NextEpisodeThresholdMode
+import com.nuvio.tv.data.local.OsdControlsLayout
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
 import com.nuvio.tv.data.local.AudioOutputChannels
@@ -322,6 +324,18 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setOsdClockEnabled(enabled)
     }
 
+    suspend fun setOsdControlsLayout(layout: OsdControlsLayout) {
+        playerSettingsDataStore.setOsdControlsLayout(layout)
+    }
+
+    suspend fun setOsdTitleLogo(enabled: Boolean) {
+        playerSettingsDataStore.setOsdTitleLogo(enabled)
+    }
+
+    suspend fun setConfirmExitPlayer(enabled: Boolean) {
+        playerSettingsDataStore.setConfirmExitPlayer(enabled)
+    }
+
     suspend fun setSkipIntroEnabled(enabled: Boolean) {
         playerSettingsDataStore.setSkipIntroEnabled(enabled)
     }
@@ -424,6 +438,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setSubtitleVerticalOffset(offset: Int) {
         playerSettingsDataStore.setSubtitleVerticalOffset(offset)
+    }
+
+    suspend fun setSubtitlePreset(preset: SubtitleStylePreset) {
+        playerSettingsDataStore.setSubtitlePreset(preset)
     }
 
     suspend fun setSubtitleBold(bold: Boolean) {

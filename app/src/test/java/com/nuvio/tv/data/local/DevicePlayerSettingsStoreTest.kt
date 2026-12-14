@@ -270,6 +270,9 @@ class DevicePlayerSettingsStoreTest {
         call("setPauseOverlayEnabled") { setPauseOverlayEnabled(true) }
         call("setResumeRewindSeconds") { setResumeRewindSeconds(10) }
         call("setOsdClockEnabled") { setOsdClockEnabled(false) }
+        call("setOsdControlsLayout") { setOsdControlsLayout(OsdControlsLayout.MINIMAL) }
+        call("setOsdTitleLogo") { setOsdTitleLogo(false) }
+        call("setConfirmExitPlayer") { setConfirmExitPlayer(false) }
         call("setSkipIntroEnabled") { setSkipIntroEnabled(false) }
         call("setParentalGuideEnabled") { setParentalGuideEnabled(false) }
         call("setAutoSkipSegmentTypeEnabled") { setAutoSkipSegmentTypeEnabled(AutoSkipSegmentType.INTRO, true) }
@@ -295,6 +298,8 @@ class DevicePlayerSettingsStoreTest {
         call("setAddonSubtitlesEnabled") { setAddonSubtitlesEnabled(true) }
         call("setSubtitlePreferredLanguage") { setSubtitlePreferredLanguage("es") }
         call("setSubtitleSecondaryLanguage") { setSubtitleSecondaryLanguage("it") }
+        // Before the rows it writes, so the read assertions below still see their own values.
+        call("setSubtitlePreset") { setSubtitlePreset(SubtitleStylePreset.SOFT) }
         call("setSubtitleSize") { setSubtitleSize(130) }
         call("setSubtitleVerticalOffset") { setSubtitleVerticalOffset(8) }
         call("setSubtitleBold") { setSubtitleBold(true) }

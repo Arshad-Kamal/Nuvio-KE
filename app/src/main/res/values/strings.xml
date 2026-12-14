@@ -144,6 +144,15 @@
     <string name="detail_rate_not_for_me">Not for me</string>
     <string name="detail_rate_like">Like</string>
     <string name="detail_rate_love">Love</string>
+    <!-- Spec 139 C2, mockup spec-139-rate-to-simkl R1-R4: a Rate choice sent to Simkl (%1$d = 1-10). -->
+    <string name="detail_rate_simkl_rated">Rated %1$d/10 on Simkl</string>
+    <string name="detail_rate_simkl_kept">Kept your %1$d/10 on Simkl</string>
+    <string name="detail_rate_simkl_removed">Removed your rating on Simkl</string>
+    <string name="detail_rate_simkl_failed">Couldn\'t rate on Simkl</string>
+    <string name="detail_rate_wetrakr_rated">Rated %1$d/10 on WeTrakr</string>
+    <string name="detail_rate_wetrakr_kept">Kept your %1$s/10 on WeTrakr</string>
+    <string name="detail_rate_wetrakr_removed">Removed your rating on WeTrakr</string>
+    <string name="detail_rate_wetrakr_failed">Couldn\'t rate on WeTrakr</string>
     <string name="cw_upcoming">Upcoming</string>
     <string name="cw_next_up">Next Up</string>
     <string name="cw_new_episode">New Episode</string>
@@ -160,6 +169,15 @@
         <item quantity="one">Airs in %d Day</item>
         <item quantity="other">Airs in %d Days</item>
     </plurals>
+    <string name="cw_premiere_today">Today</string>
+    <plurals name="cw_premiere_in_days">
+        <item quantity="one">In %1$d day</item>
+        <item quantity="other">In %1$d days</item>
+    </plurals>
+    <string name="cw_hero_premieres_today">Premieres today · %1$s</string>
+    <string name="cw_hero_premieres_today_no_time">Premieres today</string>
+    <string name="cw_hero_premieres_on">Premieres %1$s · %2$s</string>
+    <string name="cw_hero_premieres_on_no_time">Premieres %1$s</string>
     <string name="cw_action_go_to_details">Go to details</string>
     <string name="cw_action_start_from_beginning">Start from beginning</string>
     <string name="cw_action_remove">Remove</string>
@@ -283,6 +301,21 @@
     <string name="detail_simkl_remove_body_list">Simkl takes %1$s off your %2$s list, on Simkl and in every app that syncs with it.</string>
     <string name="detail_simkl_remove_keep">To keep them, choose Dropped instead.</string>
     <string name="detail_simkl_rating">%1$d/10</string>
+    <!-- Spec 166 W2b: WeTrakr's status picker (mockup F1-F3, D14, D15) and its Remove confirm (D13). -->
+    <string name="detail_wetrakr_list_title">WeTrakr status</string>
+    <string name="detail_wetrakr_remove">Remove from WeTrakr</string>
+    <string name="detail_wetrakr_waiting_note">For new episodes</string>
+    <string name="detail_wetrakr_watched_marks_episodes">Marks every episode watched</string>
+    <string name="detail_wetrakr_added">Added to %1$s on WeTrakr</string>
+    <string name="detail_wetrakr_moved">Moved to %1$s on WeTrakr</string>
+    <string name="detail_wetrakr_removed">Removed from WeTrakr</string>
+    <string name="detail_wetrakr_remove_history_failed">Removed from the list on WeTrakr, but its watch history couldn\'t be removed. Try again.</string>
+    <string name="detail_wetrakr_remove_title">Remove %1$s from WeTrakr?</string>
+    <string name="detail_wetrakr_remove_body_episodes">WeTrakr only lets a watched title go with its watch history: the %1$s you watched of %2$s go too, on WeTrakr and in every app that syncs with it.</string>
+    <string name="detail_wetrakr_remove_body_film">WeTrakr only lets a watched title go with its watch history: the film you watched goes too, on WeTrakr and in every app that syncs with it.</string>
+    <string name="detail_wetrakr_remove_body_history">WeTrakr only lets a watched title go with its watch history: everything you watched of %1$s goes too, on WeTrakr and in every app that syncs with it.</string>
+    <!-- Spec 166 R5: WeTrakr's attribution credit wherever its data is shown. -->
+    <string name="wetrakr_credit">Data from WeTrakr</string>
     <!-- Spec 105 S3b (mockup v3 C1-C3, D20-D23): the detail page's MDBList lists. -->
     <string name="detail_mdblist_lists_button">Lists</string>
     <string name="detail_mdblist_lists_title">MDBList lists</string>
@@ -305,6 +338,17 @@
     <string name="detail_mdblist_lists_note">OK adds or removes the title at once. Only your own lists are shown: dynamic, liked and other people\'s lists change on MDBList.</string>
     <string name="detail_mdblist_update_failed">Couldn\'t update %1$s</string>
     <string name="detail_mdblist_load_failed">Couldn\'t load your MDBList lists</string>
+    <!-- Spec 166 W3d (mockup F4/F5): the Lists panel's WeTrakr section; the head and plain counts reuse MDBList's strings. -->
+    <string name="detail_wetrakr_lists_title">WeTrakr lists</string>
+    <plurals name="detail_wetrakr_list_titles_of">
+        <item quantity="one">%1$d of %2$d title</item>
+        <item quantity="other">%1$d of %2$d titles</item>
+    </plurals>
+    <string name="detail_wetrakr_lists_note">OK adds or removes the title at once. Only your own lists are shown: dynamic, liked and other people\'s lists change on WeTrakr.</string>
+    <string name="detail_wetrakr_list_full">“%1$s” is full: WeTrakr\'s free plan allows %2$d titles a list</string>
+    <string name="detail_wetrakr_vip_required">That needs WeTrakr VIP.</string>
+    <string name="detail_wetrakr_lists_load_failed">Couldn\'t load your WeTrakr lists</string>
+    <string name="detail_wetrakr_no_lists">You have no lists of your own on WeTrakr</string>
     <string name="detail_removed_from_library">Removed from library</string>
     <string name="detail_episode_marked_watched">Episode marked as watched</string>
     <string name="detail_episode_marked_unwatched">Episode marked as unwatched</string>
@@ -334,6 +378,7 @@
     <string name="detail_eyebrow_episodes">Episodes</string>
     <string name="detail_more_like_this_powered_by_tmdb">Powered by TMDB</string>
     <string name="detail_more_like_this_powered_by_simkl">Powered by Simkl</string>
+    <string name="detail_more_like_this_similar_on_wetrakr">Similar on WeTrakr</string>
     <string name="detail_section_network">Network</string>
     <string name="detail_section_production">Production</string>
     <string name="detail_trailer_error">Couldn\'t load trailer right now.</string>
@@ -729,6 +774,18 @@
     <string name="playback_resume_rewind_sub">Start a few seconds back when continuing from saved progress or after a pause of 30 seconds or more.</string>
     <string name="playback_show_clock_sub">Show current time and end time while controls are visible.</string>
     <string name="playback_osd_clock">OSD Clock</string>
+    <!-- Spec 173 D5-D7 -->
+    <string name="playback_osd_controls_layout">Controls layout</string>
+    <string name="playback_osd_controls_layout_sub">Centred: Play in the middle. Minimal: no Play button, OK plays and pauses.</string>
+    <string name="playback_osd_controls_layout_centred">Centred</string>
+    <string name="playback_osd_controls_layout_minimal">Minimal</string>
+    <string name="playback_osd_title">Title on controls</string>
+    <string name="playback_osd_title_sub">Show the title\'s logo when it has one, or always the name as text.</string>
+    <string name="playback_osd_title_logo">Logo</string>
+    <string name="playback_osd_title_text">Text</string>
+    <!-- Spec 173 D18 -->
+    <string name="playback_confirm_exit">Confirm before leaving</string>
+    <string name="playback_confirm_exit_sub">Press Back twice to leave the player.</string>
     <string name="playback_skip_intro">Skip Intro</string>
     <string name="playback_skip_intro_sub">Use introdb.app to detect intros and recaps.</string>
     <string name="playback_parental_guide">Content Warnings</string>
@@ -894,12 +951,13 @@
     <!-- Spec 132: the Font row and its panel (sandbox spec-132-subtitle-fonts stages 1, 2, 4, 6, 7, 9). -->
     <string name="sub_font">Font</string>
     <string name="sub_font_default">Default</string>
+    <string name="sub_font_mpv_next_video">On mpv a new font shows from the next video.</string>
     <string name="sub_font_default_sub">This TV\'s own subtitle font</string>
     <string name="sub_font_missing">%1$s is no longer on this TV</string>
     <string name="sub_font_missing_unnamed">Your font is no longer on this TV</string>
     <string name="sub_font_panel_title">Subtitle font</string>
     <string name="sub_font_empty">No fonts of your own yet</string>
-    <string name="sub_font_hold_hint">Hold OK on a font to remove it.</string>
+    <string name="sub_font_hold_hint">Hold OK on one of your fonts to remove it.</string>
     <string name="sub_font_phone_divider">Add from your phone</string>
     <string name="sub_font_phone_title">Scan, then pick a .ttf or .otf file</string>
     <string name="sub_font_phone_note_empty">Up to %1$d MB each. Your phone must be on the same Wi-Fi as this TV.</string>
@@ -911,6 +969,17 @@
     <string name="sub_font_remove">Remove</string>
     <string name="sub_font_size_kb">%1$d KB</string>
     <string name="sub_font_size_mb">%1$s MB</string>
+    <string name="sub_font_built_in">Built in</string>
+    <string name="sub_preset">Preset</string>
+    <string name="sub_preset_standard">Standard</string>
+    <string name="sub_preset_large">Large</string>
+    <string name="sub_preset_high_contrast">High contrast</string>
+    <string name="sub_preset_soft">Soft</string>
+    <string name="sub_preset_not_hdr">Presets set the normal style, not the HDR one</string>
+    <string name="sub_font_yours">Your fonts</string>
+    <string name="sub_font_note_inter">Even shapes, made for screens</string>
+    <string name="sub_font_note_dm_sans">Round and friendly</string>
+    <string name="sub_font_note_open_sans">Open shapes, many scripts</string>
     <string name="sub_libass">Use libass for ASS/SSA subtitles</string>
     <string name="sub_libass_sub">Experimental: advanced ASS/SSA rendering (styles, positioning, animations)</string>
     <string name="sub_style_section">Style</string>
@@ -918,6 +987,8 @@
     <string name="sub_text_colour">Text colour</string>
     <string name="sub_background">Background</string>
     <string name="sub_outline_colour">Outline colour</string>
+    <string name="sub_outline_width">Outline width</string>
+    <string name="subtitle_style_outline_width">Width</string>
     <string name="sub_colour_with_opacity">%1$s · %2$d%%</string>
     <string name="sub_colour_white">White</string>
     <string name="sub_colour_light_grey">Light grey</string>
@@ -1037,6 +1108,8 @@
     <string name="layout_discover_tab">Top-bar tab</string>
     <string name="layout_discover_off">Off</string>
     <string name="layout_discover_off_desc">No Discover section anywhere.</string>
+    <string name="layout_calendar">Calendar</string>
+    <string name="layout_calendar_sub">Upcoming episodes from your library, in a top-bar tab and in Continue watching</string>
     <string name="layout_home_ratings">Ratings on Home</string>
     <string name="layout_home_ratings_sub">IMDb and TMDB ratings on Home, Detail and Streams</string>
     <string name="layout_hero_trailer_section">Hero trailer</string>
@@ -1514,16 +1587,19 @@
     <string name="playback_show_loading_status">Show loading status</string>
     <string name="playback_show_loading_status_sub">Display step-by-step progress while the player is initializing.</string>
     <string name="player_sync_line">Manual sync</string>
-    <string name="subtitle_timing_press_sync">Press Sync when you hear a dialog line.</string>
-    <string name="subtitle_timing_sync_button">Sync</string>
     <string name="subtitle_timing_select_addon_first">Select an addon subtitle track first.</string>
     <string name="subtitle_auto_sync_select_addon_track">Select an addon subtitle track to use Manual sync.</string>
     <string name="subtitle_auto_sync_applied">Sync applied: %1$s</string>
     <string name="subtitle_timing_loading">Loading subtitle lines…</string>
-    <string name="subtitle_timing_no_lines_found">No subtitle lines were found around this moment.</string>
-    <string name="subtitle_timing_press_back_cancel">Press Back to cancel</string>
-    <string name="subtitle_timing_captured_at">Captured at %1$s</string>
-    <string name="subtitle_timing_capturing">Capturing…</string>
+    <!-- Spec 133 Manual sync timeline; %1$s = seconds with one decimal, e.g. 2.7 -->
+    <string name="subtitle_timing_moves_earlier">OK moves subtitles %1$s s earlier</string>
+    <string name="subtitle_timing_moves_later">OK moves subtitles %1$s s later</string>
+    <string name="subtitle_timing_lined_up">Lined up</string>
+    <string name="subtitle_timing_pause_to_pick">Pause to pick a line</string>
+    <string name="subtitle_timing_replay">Replay 5 s</string>
+    <string name="subtitle_timing_hint_paused">Left/Right: the line you heard · OK: line it up with now · Play/Pause: listen · Back: close</string>
+    <string name="subtitle_timing_hint_playing">Play/Pause or OK: stop here · Back: close</string>
+    <string name="subtitle_timing_hint_applied">Play/Pause: check it · OK on another line: sync again · Back: close</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nudity</string>
@@ -1620,6 +1696,7 @@
 
     <!-- PostPlayOverlay -->
     <string name="next_episode_label">Next Episode</string>
+    <string name="previous_episode_label">Previous Episode</string>
     <string name="next_episode_finding_source">Finding source…</string>
     <string name="next_episode_in">Next · in %1$d s</string>
     <string name="next_episode_aired">aired %1$s</string>
@@ -1628,6 +1705,13 @@
     <string name="player_next_episode_prompt_message">Do you want to play the next episode?</string>
     <string name="player_next_episode_prompt_yes">Yes</string>
     <string name="player_next_episode_prompt_no">No, return to details</string>
+    <string name="player_episode_confirm_next_title">Play next episode?</string>
+    <string name="player_episode_confirm_previous_title">Play previous episode?</string>
+    <string name="player_episode_confirm_play">Play</string>
+    <string name="player_episode_confirm_cancel">Cancel</string>
+    <!-- Spec 173 D15 -->
+    <string name="player_exit_confirm_key">BACK</string>
+    <string name="player_exit_confirm_message">Press Back again to leave the player</string>
     <string name="next_episode_unaired">Unaired</string>
     <string name="next_episode_not_aired_yet">Next episode hasn\'t aired yet</string>
     <string name="still_watching_title">Are you still watching?</string>
@@ -1729,8 +1813,9 @@
     <string name="library_shelf_not_watched">Not watched yet</string>
     <string name="library_shelf_watched">Watched</string>
     <string name="library_hero_added">Added %1$s</string>
-    <!-- Spec 106 G1: Simkl's Library lists (shelf titles, hero eyebrow). -->
+    <!-- Spec 106 G1: tracker Library lists (shelf titles, hero eyebrow); Waiting is WeTrakr's (Spec 166 G1). -->
     <string name="library_list_watching">Watching</string>
+    <string name="library_list_waiting">Waiting</string>
     <string name="library_list_plan_to_watch">Plan to watch</string>
     <string name="library_list_on_hold">On hold</string>
     <string name="library_list_completed">Completed</string>
@@ -1962,6 +2047,7 @@
     <string name="nav_discover">Discover</string>
     <string name="nav_search">Search</string>
     <string name="nav_library">Library</string>
+    <string name="nav_calendar">Calendar</string>
     <string name="nav_live_tv">Live TV</string>
     <!-- Live TV (Spec 34 D16, sandbox u34-live-tv-marquee v3) -->
     <string name="live_tv_filter_favorites">Favorites</string>
@@ -3664,29 +3750,6 @@
 
     <string name="assessment_already_set">\u2713 Already set</string>
 
-    <string name="assessment_preset_title">NVIDIA Shield preset</string>
-    <string name="assessment_preset_sub">One-press settings tuned for this Shield (%1$s GB): stall-resistant buffering, 4-connection parallel fetch, frame-rate match. Review each value afterwards in Player settings.</string>
-    <string name="assessment_preset_state_unapplied">Not applied \u00b7 Undo the last change in Playback \u203a Buffer &amp; network reverses an apply</string>
-    <string name="assessment_preset_state_applied">Applied \u2014 %1$d settings written \u00b7 Undo it in Playback \u203a Buffer &amp; network</string>
-    <string name="assessment_preset_apply_title">Apply preset</string>
-    <string name="assessment_preset_apply_confirm_sub">Press again to confirm \u2014 %1$d settings will be written</string>
-    <string name="assessment_preset_apply_applying">Applying\u2026</string>
-    <string name="assessment_preset_cancel">Cancel</string>
-    <string name="assessment_preset_k_target">Target buffer</string>
-    <string name="assessment_preset_v_target">%1$d MB (\u2248%2$d s of 4K)</string>
-    <string name="assessment_preset_k_max">Max buffer</string>
-    <string name="assessment_preset_v_max">%1$d s</string>
-    <string name="assessment_preset_k_profile">Buffer profile</string>
-    <string name="assessment_preset_v_profile">Stall-resistant (5 s / 8 s / 30 s)</string>
-    <string name="assessment_preset_k_parallel">Parallel fetch</string>
-    <string name="assessment_preset_v_parallel">%1$d connections \u00d7 %2$d MB, HTTP/1.1</string>
-    <string name="assessment_preset_k_back">Back buffer</string>
-    <string name="assessment_preset_v_back">Off (memory headroom)</string>
-    <string name="assessment_preset_k_afr">Frame-rate match</string>
-    <string name="assessment_preset_v_afr">Start + stop</string>
-    <string name="assessment_preset_k_mem">Est. native use</string>
-    <string name="assessment_preset_v_mem">\u2248%1$d MB \u00b7 within safe limit (%2$d MB)</string>
-    <string name="assessment_preset_untouched">Audio passthrough, Dolby Vision and codec handling: untouched.</string>
     <string name="assessment_item_back_buffer">Back buffer</string>
     <string name="assessment_grounds_back_buffer_low">Consumes up to ~%1$d MB of the target-buffer budget at this title\u2019s bitrate \u2014 room forward buffering could otherwise use. Recommended: 0 s on this RAM tier.</string>
     <string name="assessment_grounds_back_buffer_high">Higher-RAM tier \u2014 the seek-back window is cheap here; kept as configured</string>
@@ -3755,6 +3818,7 @@
     <string name="detail_rating_limit_links_off">Cast and studio pages are off for %1$s</string>
     <string name="detail_rating_block_title">Not on %1$s\'s profile</string>
     <string name="detail_rating_block_rated">Rated %1$s. %2$s\'s rating limit allows up to %3$s and %4$s.</string>
+    <string name="detail_rating_block_overruled">Rated %1$s in the US, but most countries rate it %2$d or older. %3$s\'s rating limit allows up to %4$s and %5$s.</string>
     <string name="detail_rating_block_unrated">No US age rating. %1$s\'s rating limit hides unrated titles.</string>
     <string name="detail_rating_block_switch_profile">Switch profile</string>
     <string name="pin_relock_title">Ask for PIN again</string>
@@ -3793,15 +3857,15 @@
     <string name="tip_thanks_title">Thank you</string>
     <string name="tip_thanks_line">Your tip keeps Nuvio KE free for everyone, and it honestly makes my day.</string>
     <string name="tip_thanks_signature">Arshad · Nuvio KE</string>
-    <!-- Spec 124: the subreddit row and its QR dialog (sandbox spec-124-community-row v1) -->
+    <!-- Spec 124 row, Spec 157 D1 wording: the Community row (GitHub Discussions) and its QR dialog (sandbox spec-157-community-discussions v1) -->
     <string name="community_section">Community</string>
-    <string name="community_row_title">r/nuvioke</string>
-    <string name="community_row_subtitle">Join the subreddit: news, help and requests</string>
-    <string name="community_title">r/nuvioke</string>
-    <string name="community_pitch">The Nuvio KE subreddit: release news, help from other viewers, and a place to ask for features. Scan the code to open it on your phone.</string>
+    <string name="community_row_title">Nuvio KE Discussions</string>
+    <string name="community_row_subtitle">Join the forum on GitHub: news, help and requests</string>
+    <string name="community_title">Discussions</string>
+    <string name="community_pitch">The Nuvio KE forum on GitHub: release news, help from other viewers, and a place to ask for features. Anyone can read it; posting needs a free GitHub account. Scan the code to open it on your phone.</string>
     <string name="community_scan_eyebrow">Scan to open</string>
-    <string name="community_scan_line">Opens on your phone, in the Reddit app or your browser.</string>
-    <string name="cd_community_qr">QR code for the Nuvio KE subreddit</string>
+    <string name="community_scan_line">Opens on your phone, in your browser or the GitHub app.</string>
+    <string name="cd_community_qr">QR code for Nuvio KE Discussions on GitHub</string>
     <!-- Spec 104: Settings › Trackers (sandbox spec-104-trackers v2, stages A1-A5, B1-B5, C1-C4). %1$s/%2$s = a tracker's name unless noted. -->
     <string name="settings_trackers">Trackers</string>
     <string name="trackers_subtitle_one">Sync what you watch on this profile with %1$s</string>
@@ -3830,6 +3894,7 @@
     <string name="trackers_related_source_subtitle">Related titles on the detail page</string>
     <string name="trackers_related_option_tmdb">TMDB\'s recommendations for the title.</string>
     <string name="trackers_related_option_simkl">Titles Simkl\'s members recommend alongside it.</string>
+    <string name="trackers_related_option_wetrakr">Titles WeTrakr lists as similar.</string>
     <string name="trackers_panel_connected">Connected</string>
     <string name="trackers_panel_sync_now_subtitle">Pick up what you watched in other apps.</string>
     <string name="trackers_panel_disconnect">Disconnect</string>
@@ -3969,12 +4034,45 @@
     <string name="simkl_setup_web_rejected_title">Simkl doesn’t know this id</string>
     <string name="simkl_setup_web_rejected_body">Check that you copied the Client ID (not the app name) of a “TV, devices &amp; command line” app. Nothing was saved.</string>
     <string name="simkl_setup_web_unreachable">Couldn\'t reach Simkl. Check the connection and try again. Nothing was saved.</string>
+    <!-- Spec 166 K1-K4 (sandbox spec-166-wetrakr): this TV's own WeTrakr app key. -->
+    <string name="wetrakr_setup_row_line">Needs your own WeTrakr app key first</string>
+    <string name="wetrakr_setup_value_name">WeTrakr app key</string>
+    <!-- %1$s = wetrakr_setup_developer_page, drawn bold. -->
+    <string name="wetrakr_setup_step_create">On your phone or computer, open %1$s and create an app (any name, such as “Nuvio on my TV”).</string>
+    <string name="wetrakr_setup_developer_page">wetrakr.com/profile/settings/api</string>
+    <!-- %1$s = wetrakr_setup_client_id, drawn bold. -->
+    <string name="wetrakr_setup_step_copy">Copy its %1$s. It is not a password: keep the client secret to yourself, Nuvio never asks for it.</string>
+    <string name="wetrakr_setup_client_id">Client ID</string>
+    <string name="wetrakr_setup_step_scan">Scan the code below and paste it there. Then connect your account as usual.</string>
+    <string name="wetrakr_setup_phone_title">Scan, then paste your WeTrakr Client ID there</string>
+    <string name="wetrakr_setup_replace_title">Scan, then paste another Client ID</string>
+    <string name="wetrakr_setup_saved_body">Next, sign in to your WeTrakr account. Each profile on this TV connects its own account with this key.</string>
+    <string name="wetrakr_setup_remove_body">Every profile on this TV is signed out of WeTrakr.</string>
+    <string name="wetrakr_setup_web_intro">Paste the Client ID of the app you made at wetrakr.com/profile/settings/api.</string>
+    <string name="wetrakr_setup_web_placeholder">Client ID</string>
+    <string name="wetrakr_setup_web_hint">The Client ID, not the secret. Nuvio checks it with WeTrakr before saving.</string>
+    <string name="wetrakr_setup_web_saved_body">WeTrakr knows this app. On the TV, choose Connect to sign in to your account. You can close this page.</string>
+    <string name="wetrakr_setup_web_rejected_title">WeTrakr doesn’t know this key</string>
+    <string name="wetrakr_setup_web_rejected_body">Check that you copied the Client ID (not the app name or the secret). Nothing was saved.</string>
+    <string name="wetrakr_setup_web_unreachable">Couldn\'t reach WeTrakr. Check the connection and try again. Nothing was saved.</string>
     <!-- Spec 105 E1-E4: a tracker that connects with the profile's own pasted key (MDBList). -->
     <string name="trackers_row_add_key">Add key</string>
     <string name="trackers_key_retry_divider">Try again from your phone</string>
     <string name="trackers_key_line">your API key, ends %1$s</string>
     <string name="trackers_key_disconnect_subtitle">Forget this key on this TV.</string>
     <string name="trackers_quota_plan">Plan</string>
+    <string name="trackers_quota_both_reset">Both reset in %1$s.</string>
+    <string name="trackers_quota_of_limit">of %1$s</string>
+    <string name="wetrakr_quota_app_key">Your app key</string>
+    <string name="wetrakr_quota_shared">Every app on your account shares the first; everything using this key (every profile, any TV it is pasted on) the second.</string>
+    <string name="wetrakr_panel_note">WeTrakr keeps your history and lists. Disconnecting signs this profile out here and ends this TV\'s access on WeTrakr.</string>
+    <string name="wetrakr_paused_row_line">WeTrakr\'s daily limit reached. Syncing again in %1$s</string>
+    <string name="wetrakr_key_off">Key off</string>
+    <string name="wetrakr_key_off_row_line">WeTrakr turned off this app key</string>
+    <string name="wetrakr_key_off_sync_now">WeTrakr turned off this app key. Replace it to sync again.</string>
+    <string name="wetrakr_key_off_setup_row">Ends %1$s. Turned off by WeTrakr: replace it.</string>
+    <string name="wetrakr_key_off_value">Off</string>
+    <string name="wetrakr_key_off_note">Ask on WeTrakr\'s Discord why a key was turned off. A new key is made at wetrakr.com/profile/settings/api.</string>
     <string name="mdblist_key_row_line">Connect with your own MDBList API key</string>
     <string name="mdblist_key_intro">Your key is on mdblist.com under Preferences, API key. It stays on this TV, on this profile, and is never synced.</string>
     <string name="mdblist_key_phone_title">Scan, then paste your MDBList API key there</string>
@@ -4155,6 +4253,8 @@
     <string name="content_filter_pack_reality_tv_desc">Reality, Talk and Soap genres</string>
     <string name="content_filter_pack_anime">Anime</string>
     <string name="content_filter_pack_anime_desc">Japanese animation</string>
+    <string name="content_filter_pack_adult_animation">Adult animation</string>
+    <string name="content_filter_pack_adult_animation_desc">Cartoons made for grown-ups</string>
     <string name="content_filter_pack_sports_awards">Sports and awards shows</string>
     <string name="content_filter_pack_sports_awards_desc">Wrestling, sports entertainment, award shows</string>
     <string name="content_filter_pack_gambling">Gambling</string>
@@ -4225,6 +4325,35 @@
     <string name="detail_filter_unchecked_title">Couldn\'t check this title</string>
     <string name="detail_filter_unchecked_body">%1$s\'s content filters need this title\'s tags from TMDB, and TMDB didn\'t answer in time. Try again, or go back.</string>
     <string name="content_filters_preview_failed">Couldn\'t change the preview. Try again.</string>
+    <!-- Spec 167 C: hidden titles (sandbox spec-167-rating-trust stages c-hide-btn, c-picker, c-blocked, c-list, c-empty) -->
+    <string name="content_filters_hidden_titles">Hidden titles</string>
+    <string name="content_filters_hidden_row_empty">None yet</string>
+    <string name="content_filters_hidden_explainer">%1$s won\'t see these anywhere: Home, Search, Discover, Continue Watching or their pages. Each one was hidden from its own page.</string>
+    <string name="content_filters_hidden_foot">OK on a title shows it on %1$s\'s profile again. To hide another, open its page and choose Hide.</string>
+    <string name="content_filters_hidden_empty_explainer">%1$s won\'t see a title you hide here: not on Home, Search, Discover, Continue Watching or its page.</string>
+    <string name="content_filters_hidden_none_title">Nothing hidden yet</string>
+    <string name="content_filters_hidden_none_before">On any title\'s page, choose</string>
+    <string name="content_filters_hidden_none_after">and tick %1$s.</string>
+    <string name="content_filters_hidden_empty_foot">Use it for one title the packs and the rating limit miss.</string>
+    <plurals name="content_filters_title_count">
+        <item quantity="one">%1$d title</item>
+        <item quantity="other">%1$d titles</item>
+    </plurals>
+    <string name="detail_hide">Hide</string>
+    <string name="detail_hide_panel_title">Hide on a profile</string>
+    <plurals name="detail_hide_hidden_on">
+        <item quantity="one">Hidden on %1$d profile</item>
+        <item quantity="other">Hidden on %1$d profiles</item>
+    </plurals>
+    <string name="detail_hide_you">You</string>
+    <string name="detail_hide_no_limits">No limits</string>
+    <string name="detail_hide_rating_limit">Rating limit %1$s</string>
+    <plurals name="detail_hide_packs_on">
+        <item quantity="one">%1$d pack on</item>
+        <item quantity="other">%1$d packs on</item>
+    </plurals>
+    <string name="detail_hide_note">OK hides or shows it at once on that profile: Home, Search, Discover, Continue Watching and this page. Undo it here or in the profile\'s Content filters.</string>
+    <string name="detail_filter_block_hidden_title">Hidden on %1$s\'s profile from this title\'s page.</string>
     <plurals name="content_filters_word_count">
         <item quantity="one">%1$d word</item>
         <item quantity="other">%1$d words</item>
@@ -4320,7 +4449,7 @@
     <string name="backup_part_history">Watch history</string>
     <string name="backup_part_history_sub">Progress, watched titles, play counts</string>
     <string name="backup_secrets">Include passwords and keys</string>
-    <string name="backup_secrets_sub">Tracker sign-ins, TMDB key, Live TV logins. Sealed with a backup PIN</string>
+    <string name="backup_secrets_sub">Tracker and Usenet sign-ins, TMDB key, Live TV logins. Sealed with a backup PIN</string>
     <!-- b3, b10 -->
     <string name="backup_pin_eyebrow">Backup PIN</string>
     <string name="backup_pin_set">Set a backup PIN</string>
@@ -4376,7 +4505,7 @@
     <string name="backup_restore_device">This TV settings</string>
     <string name="backup_restore_device_sub">Player, display, language. Made on %1$s</string>
     <string name="backup_restore_secrets">Passwords and keys</string>
-    <string name="backup_restore_secrets_sub">Tracker sign-ins, TMDB key, Live TV logins. Needs the backup PIN</string>
+    <string name="backup_restore_secrets_sub">Tracker and Usenet sign-ins, TMDB key, Live TV logins. Needs the backup PIN</string>
     <string name="backup_restore_skipped">Skipped:</string>
     <string name="backup_restore_skipped_not_on_tv">%1$s (no profile with that name on this TV)</string>
     <string name="backup_restore_sign_in_later">Signing in later uses your account\'s library, if it has one, and adds this history to your account.</string>
@@ -4400,7 +4529,7 @@
     <string name="backup_list_empty">No backups on this TV yet.</string>
     <string name="backup_restore_skipped_not_unique">%1$s (two profiles share that name)</string>
     <string name="backup_restore_addons_kept">%1$s keeps this TV\'s addons: one of the two profiles uses the primary profile\'s addons.</string>
-    <string name="backup_restore_secrets_copy_sub">Tracker sign-ins, TMDB key, Live TV logins</string>
+    <string name="backup_restore_secrets_copy_sub">Tracker and Usenet sign-ins, TMDB key, Live TV logins</string>
     <string name="backup_restore_nothing_changed">Nothing was restored and nothing changed.</string>
     <string name="backup_restore_no_space_title">Not enough free space on this TV</string>
     <string name="backup_restore_no_space_body">Nothing was restored and nothing changed. Free some space, then restore again.</string>
@@ -4425,4 +4554,168 @@
     <string name="simkl_anime_seasons_season">One per season</string>
     <string name="simkl_anime_seasons_show_description">Seasons together, matched by IMDb, then TMDB or TVDB.</string>
     <string name="simkl_anime_seasons_season_description">Each season its own title, matched by Kitsu, then MyAnimeList.</string>
+    <!-- Spec 163 U4: Settings > Usenet (sandbox spec-163-built-in-sources u1-u5) -->
+    <string name="settings_usenet">Usenet</string>
+    <string name="usenet_pane_subtitle">Search your own indexers and play from your own news server. Nothing here runs or connects until you turn it on.</string>
+    <string name="usenet_section">Built-in Usenet</string>
+    <string name="usenet_mark" translatable="false">NZB</string>
+    <string name="usenet_switch_title">Built-in Usenet</string>
+    <string name="usenet_switch_subtitle">Search your indexers and play from your news server</string>
+    <string name="usenet_switch_low_memory">Low-memory mode on this TV</string>
+    <string name="usenet_pane_note">Your servers and indexers belong to this profile, stay on this TV and never sync to your Nuvio account. Nuvio KE comes with no server or indexer: you add your own.</string>
+    <string name="usenet_servers_title">News servers and indexers</string>
+    <string name="usenet_servers_count">%1$d + %2$d</string>
+    <string name="usenet_servers_none">Add a news server and an indexer from your phone</string>
+    <string name="usenet_backup_suffix">(backup)</string>
+    <string name="usenet_servers_unreadable">Can\'t read your saved servers and indexers</string>
+    <string name="usenet_turn_on_title">Turn on Usenet?</string>
+    <string name="usenet_turn_on_body">Nuvio KE will search your indexers alongside your addons and play straight from your news server. A small download engine runs next to the player while a Usenet source plays, and stops when you stop.</string>
+    <string name="usenet_turn_on_low_memory">On this TV it uses its low-memory setting: about 100 MB while playing, nothing at other times.</string>
+    <string name="usenet_turn_on_needs">You need a news server account and at least one indexer.</string>
+    <string name="usenet_turn_on">Turn on</string>
+    <string name="usenet_servers_section">News servers</string>
+    <string name="usenet_indexers_section">Indexers</string>
+    <string name="usenet_servers_empty">No news server yet.</string>
+    <string name="usenet_indexers_empty">No indexer yet.</string>
+    <string name="usenet_server_line">%1$s · %2$d · %3$d connections</string>
+    <string name="usenet_role_main">Main</string>
+    <string name="usenet_role_backup">Backup only</string>
+    <string name="usenet_indexer_checked">%1$s · checked %2$s</string>
+    <string name="usenet_indexer_paused">Limit reached · back at %1$s</string>
+    <string name="usenet_phone_divider">Add or edit from your phone</string>
+    <string name="usenet_phone_title">Scan to add a server or an indexer</string>
+    <string name="usenet_phone_note">Same Wi-Fi as this TV. The page closes when you leave this panel.</string>
+    <string name="usenet_done">Done</string>
+    <string name="web_usenet_server_title">Add a news server</string>
+    <string name="web_usenet_server_sub">For Usenet on this profile. Sending the same address and port again replaces it.</string>
+    <string name="web_usenet_indexer_title">Add an indexer</string>
+    <string name="web_usenet_indexer_sub">Newznab, or NZBHydra2 / Prowlarr.</string>
+    <string name="web_usenet_address">Address</string>
+    <string name="web_usenet_port">Port</string>
+    <string name="web_usenet_connections">Connections</string>
+    <string name="web_usenet_tls">TLS</string>
+    <string name="web_usenet_username">Username</string>
+    <string name="web_usenet_password">Password</string>
+    <string name="web_usenet_role">Role</string>
+    <string name="web_usenet_main">Main</string>
+    <string name="web_usenet_backup">Backup only</string>
+    <string name="web_usenet_api_path">API path</string>
+    <string name="web_usenet_api_key">API key</string>
+    <string name="web_usenet_test">Test</string>
+    <string name="web_usenet_testing">Testing…</string>
+    <string name="web_usenet_signed_in">Signed in</string>
+    <string name="web_usenet_answered">Answered</string>
+    <string name="web_usenet_searches_by">searches by id:</string>
+    <string name="web_usenet_error_invalid_server">Check the address (no http:// or port in it), the port and the connections (1 to 100).</string>
+    <string name="web_usenet_error_invalid_indexer">Enter the indexer\'s address starting with https:// and its API key.</string>
+    <string name="web_usenet_error_unreachable">Couldn\'t reach it. Check the address and the port.</string>
+    <string name="web_usenet_error_tls">The secure connection failed. Check that the port is the server\'s TLS port.</string>
+    <string name="web_usenet_error_auth_server">The server refused this username or password.</string>
+    <string name="web_usenet_error_auth_indexer">The indexer refused this API key.</string>
+    <string name="web_usenet_error_refused">The server refused the connection.</string>
+    <string name="web_usenet_error_private">This server is on a home network. Nuvio KE connects only to servers on the internet.</string>
+    <string name="web_usenet_error_limit">The indexer\'s limit is reached. Try again later.</string>
+    <string name="web_usenet_error_response">That address didn\'t answer like a Newznab indexer. Check the address and the API path.</string>
+    <string name="web_usenet_error_unreadable">Not saved: the TV can\'t read your saved servers and indexers right now. Open Usenet on the TV to fix it.</string>
+    <string name="web_usenet_error_save">The TV couldn\'t save it. Try again.</string>
+    <string name="web_usenet_error_send">Couldn\'t reach the TV. Check it still shows the code, then try again.</string>
+    <string name="usenet_servers_signed_out">Signed out: this TV\'s security key was reset</string>
+    <string name="usenet_server_eyebrow">News server</string>
+    <string name="usenet_indexer_eyebrow">Indexer</string>
+    <string name="usenet_connections">%1$d connections</string>
+    <string name="usenet_just_now">just now</string>
+    <string name="usenet_test_sign_in">Test sign-in</string>
+    <string name="usenet_test_sign_in_sub">Sign in to the server with the saved login.</string>
+    <string name="usenet_use_backup">Use as backup only</string>
+    <string name="usenet_use_backup_sub">Now a main server. A backup is asked only for articles the main ones are missing.</string>
+    <string name="usenet_use_main">Use as a main server</string>
+    <string name="usenet_use_main_sub">Now a backup only. Main servers are asked first, a backup only for articles they are missing.</string>
+    <string name="usenet_server_note">To change the address, login or connections, scan the code in News servers and indexers and edit it on your phone.</string>
+    <string name="usenet_checking">Checking…</string>
+    <string name="usenet_check_now">Check now</string>
+    <string name="usenet_check_now_sub">Ask the indexer if it answers again.</string>
+    <string name="usenet_indexer_paused_note">While paused, Nuvio KE skips this indexer in searches and tries it again after the time shown.</string>
+    <string name="usenet_indexer_note">To change the address or API key, scan the code in News servers and indexers and edit it on your phone.</string>
+    <string name="usenet_remove">Remove</string>
+    <string name="usenet_remove_server_sub">Forget this server on this profile.</string>
+    <string name="usenet_remove_indexer_sub">Forget this indexer on this profile.</string>
+    <string name="usenet_remove_title">Remove %1$s?</string>
+    <string name="usenet_remove_server_body">Its login is forgotten on this profile. Your account at %1$s is not touched, and you can add it again from your phone.</string>
+    <string name="usenet_remove_indexer_body">Its API key is forgotten on this profile. Your account at %1$s is not touched, and you can add it again from your phone.</string>
+    <string name="usenet_phone_added">%1$s added from your phone</string>
+    <string name="usenet_phone_updated">%1$s updated from your phone</string>
+    <string name="usenet_action_failed">That didn\'t work. Try again.</string>
+    <string name="usenet_unreadable_title">Can\'t read your saved servers</string>
+    <string name="usenet_unreadable_body">Nuvio KE couldn\'t open this profile\'s Usenet set-up. Usenet stays off until it can. Nothing has been deleted.</string>
+    <string name="usenet_try_again">Try again</string>
+    <string name="usenet_try_again_sub">Read the saved set-up again.</string>
+    <string name="usenet_forget">Remove saved servers and indexers</string>
+    <string name="usenet_forget_sub">This profile only. Add them again from your phone.</string>
+    <string name="usenet_forget_title">Remove saved servers and indexers?</string>
+    <string name="usenet_forget_body">This profile\'s Usenet set-up is deleted on this TV. Your accounts at the servers and indexers are not touched, and you can add them again from your phone.</string>
+    <string name="usenet_sign_in_again">Sign in again</string>
+    <string name="usenet_sign_in_again_title">Sign in to Usenet again?</string>
+    <string name="usenet_sign_in_again_body">This TV can no longer unlock its saved Usenet logins. Signing in again clears the saved servers and indexers of every profile on this TV; you then add them again from your phone, or restore a backup that includes passwords.</string>
+    <string name="usenet_sign_in_again_note">Your accounts at the servers and indexers are not touched.</string>
+    <string name="web_usenet_list_title">Usenet on this TV</string>
+    <string name="web_usenet_list_profile">Profile: %1$s.</string>
+    <string name="web_usenet_list_sub">Passwords and keys are never shown here.</string>
+    <string name="web_usenet_list_empty">Nothing saved yet.</string>
+    <string name="web_usenet_edit">Edit</string>
+    <string name="web_usenet_edit_server_title">Edit news server</string>
+    <string name="web_usenet_edit_server_sub">Leave the password empty to keep the saved one.</string>
+    <string name="web_usenet_edit_indexer_title">Edit indexer</string>
+    <string name="web_usenet_edit_indexer_sub">Leave the API key empty to keep the saved one.</string>
+    <string name="web_usenet_unchanged">Unchanged</string>
+    <string name="web_usenet_error_list">The TV can\'t read your saved servers and indexers right now. Open Usenet on the TV to fix it.</string>
+    <string name="web_usenet_error_gone">This one was removed on the TV. Go back to the list.</string>
+    <string name="web_usenet_error_reenter_server">Enter the password again: a saved one is kept only for the same address over TLS.</string>
+    <string name="web_usenet_error_reenter_indexer">Enter the API key again: a saved one is kept only for the same address.</string>
+    <string name="licences_section">Licences</string>
+    <string name="licences_row_title">Open-source licences</string>
+    <string name="licences_row_subtitle">The software, fonts and data Nuvio KE is built with, and their licences</string>
+    <string name="licences_list_subtitle">Nuvio KE is free software under the GPL-3.0. It is built with these.</string>
+    <string name="licences_failed">Couldn\'t read the licences in this app.</string>
+    <string name="licences_breadcrumb">Settings › About › Open-source licences</string>
+    <string name="licences_notice">Notice</string>
+    <string name="licences_texts">Licence texts</string>
+    <string name="licences_hint">Up / Down scroll · Back: the list</string>
+    <string name="player_usenet_opening">Opening the Usenet release…</string>
+    <string name="player_usenet_external_refused">Usenet plays only in Nuvio\'s player</string>
+    <string name="player_usenet_error_not_found">This Usenet release is no longer listed. Open the sources again and pick it there.</string>
+    <string name="player_usenet_error_disabled">Usenet is off for this profile. Turn it on in Settings › Usenet.</string>
+    <string name="player_usenet_error_setup">Usenet can\'t read your news servers right now. Check Settings › Usenet.</string>
+    <string name="player_usenet_error_private_network">This release\'s download link or a news server is on your home network, which Usenet doesn\'t allow here.</string>
+    <string name="player_usenet_error_engine_missing">This build of Nuvio has no Usenet engine.</string>
+    <string name="player_usenet_error_engine_failed">The Usenet engine didn\'t start or answer.</string>
+    <string name="player_usenet_error_provider">Your news server refused the sign-in or is over its limit.</string>
+    <string name="player_usenet_error_unplayable">This release can\'t play: parts of it are missing, it\'s password protected, or it holds no video.</string>
+    <string name="player_usenet_error_busy">The Usenet engine is still closing the last release. Pick it again in a moment.</string>
+    <string name="stream_usenet_posted_today">Posted today</string>
+    <plurals name="stream_usenet_days_old">
+        <item quantity="one">%d day old</item>
+        <item quantity="other">%d days old</item>
+    </plurals>
+    <!-- Episode Calendar (Spec 175) -->
+    <string name="calendar_today">Today</string>
+    <string name="calendar_yesterday">Yesterday</string>
+    <string name="calendar_tomorrow">Tomorrow</string>
+    <string name="calendar_aired_time">Aired %1$s</string>
+    <string name="calendar_aired_only">Aired</string>
+    <string name="calendar_chip_premiere">PREMIERE</string>
+    <string name="calendar_chip_new_season">NEW SEASON</string>
+    <string name="calendar_watched">Watched</string>
+    <string name="calendar_foot_line">Nothing else scheduled before %1$s</string>
+    <plurals name="calendar_episode_count">
+        <item quantity="one">%d episode</item>
+        <item quantity="other">%d episodes</item>
+    </plurals>
+    <string name="calendar_empty_no_series_title">No series yet</string>
+    <string name="calendar_empty_no_series_body">Add a series to your library, or start watching one, and its episodes appear here day by day.</string>
+    <string name="calendar_action_open_library">Open Library</string>
+    <string name="calendar_empty_nothing_ahead_title">Nothing in the next 30 days</string>
+    <string name="calendar_empty_nothing_ahead_body">None of your followed series have episodes scheduled in this window.</string>
+    <string name="calendar_error_title">Couldn\'t load the calendar</string>
+    <string name="calendar_error_body">The schedule didn\'t come through. Your series are still there; try again in a moment.</string>
+    <string name="calendar_action_retry">Retry</string>
 </resources>

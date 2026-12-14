@@ -12,6 +12,8 @@ import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.auth.markerText
 import com.nuvio.tv.core.auth.nameForLog
 import com.nuvio.tv.core.logging.diagnosticSummary
+import com.nuvio.tv.core.logging.forLog
+import com.nuvio.tv.core.logging.withoutRequestSecrets
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.qr.QrCodeGenerator
 import com.nuvio.tv.core.sync.StartupSyncService
@@ -237,7 +239,7 @@ class AccountViewModel @Inject constructor(
                 )
             },
             onFailure = { e ->
-                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] start_tv_login_session failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] start_tv_login_session failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
                 dispatchQr(QrEvent.StartFailed(nonce, userFriendlyError(e)))
             }
         )
@@ -252,7 +254,7 @@ class AccountViewModel @Inject constructor(
                 dispatchQr(QrEvent.ExchangeOk(code))
             },
             onFailure = { e ->
-                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] exchange failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] exchange failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
                 dispatchQr(QrEvent.ExchangeFailed(code, userFriendlyError(e)))
             }
         )
@@ -277,6 +279,9 @@ class AccountViewModel @Inject constructor(
     }
 
     fun loadSyncOverview() {
+        // No live session (saved login still retrying): the read would go out anonymously; the live FullAccount that
+        // follows calls this again from observeAuthState (Spec 162 S6 F2).
+        if (!authManager.hasLiveSession()) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncOverviewLoading = true) }
 
@@ -321,7 +326,7 @@ class AccountViewModel @Inject constructor(
 
     private fun userFriendlyError(e: Throwable): String {
         // Log the message only: markerText() adds the server body, which can carry credentials.
-        Log.w(TAG, "Raw error: ${e.message.orEmpty()}")
+        Log.w(TAG, "Raw error: ${e.message.orEmpty().withoutRequestSecrets()}")
         return context.getString(accountErrorMessageResId(e.markerText().orEmpty().lowercase()))
     }
 
@@ -342,7 +347,7 @@ class AccountViewModel @Inject constructor(
                 dispatchQr(QrEvent.Polled(code, result.status, expiresAtMillis, result.pollIntervalSeconds))
             },
             onFailure = { e ->
-                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] poll attempt=$attempt failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e)
+                Log.e(TAG, "QR_LOGIN[${traceId ?: "-"}] poll attempt=$attempt failed elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs} error=${e.diagnosticSummary()}", e.forLog())
                 dispatchQr(QrEvent.PollFailed(code, userFriendlyError(e)))
             }
         )

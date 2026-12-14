@@ -43,6 +43,7 @@ class WatchedItemsSyncServiceTest {
     @Volatile private var rpcCancels = false
     // Non-null: rpc returns a real result with this body, so pulls can decode and succeed.
     @Volatile private var rpcBody: String? = null
+    @Volatile private var liveSession = true
 
     private val preferences: WatchedItemsPreferences
     private val service: WatchedItemsSyncService
@@ -68,7 +69,9 @@ class WatchedItemsSyncServiceTest {
         val identity = mockk<SyncClientIdentity>()
         every { identity.currentClientId() } returns "nuvio-tv-test-client-id"
         service = WatchedItemsSyncService(
-            authManager = mockk<AuthManager>(relaxed = true),
+            authManager = mockk<AuthManager>(relaxed = true).also {
+                every { it.hasLiveSession() } answers { liveSession }
+            },
             postgrest = postgrest,
             watchedItemsPreferences = preferences,
             profileManager = profileManager,
@@ -76,6 +79,19 @@ class WatchedItemsSyncServiceTest {
             pushHealth = SyncPushHealth(),
             artworkHydrator = hydrator
         )
+    }
+
+    @Test
+    fun `without a live session push and pulls send nothing and leave local ticks alone`() = runTest {
+        preferences.markAsWatched(item("local"), profileId = 1)
+        liveSession = false
+
+        assertTrue(service.pushToRemote(profileId = 1).isFailure)
+        assertTrue(service.syncSnapshotFromRemote(profileId = 1).isFailure)
+        assertTrue(service.syncDeltaFromRemote(profileId = 1).isFailure)
+
+        assertTrue(rpcCalls.isEmpty())
+        assertEquals(listOf("local"), preferences.getAllItems(profileId = 1).map { it.contentId })
     }
 
     @Test

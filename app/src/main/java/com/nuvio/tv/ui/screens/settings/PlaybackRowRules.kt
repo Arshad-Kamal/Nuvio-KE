@@ -28,6 +28,7 @@ internal enum class PlaybackRow {
     MAT,
     DV5_TO_DV81,
     INJECT_HDR10,
+    /** Outline colour and Outline width (Spec 172 S4): both draw only under Text edge Outline. */
     OUTLINE_COLOR,
     /** Target buffer size and Allow larger target buffer. */
     TARGET_BUFFER,

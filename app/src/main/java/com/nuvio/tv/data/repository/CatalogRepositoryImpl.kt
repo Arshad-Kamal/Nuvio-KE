@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,6 +38,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -86,8 +88,18 @@ class CatalogRepositoryImpl @Inject constructor(
         // Tier 2 (class KDoc). The ceiling only caps how old a blob may be before it is not
         // served at all; freshness comes from the always-on revalidation.
         private const val DISK_CACHE_FILE_NAME = "catalog_rows_v1.json"
+        // Each row carries the format it was parsed under ("f"); a row of any other format is not
+        // loaded, and the next write drops it. Format 2 (Spec 167 A): rows before it dropped the
+        // non-US ratings beside a known US code, so one could show a title the boards now overrule.
+        // Format 3: the overrule gap went from 3 to 2, so format-2 rows lack maps that now overrule.
+        // Bump when ContentRatingCap.BOARD_OVERRULE_GAP is lowered or NonUsRatingBoards' tables change.
+        private const val DISK_CACHE_FORMAT = 3
         private const val DISK_CACHE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
         private const val DISK_CACHE_MAX_ENTRIES = 128
+        // Spec 180 S1: a launch revalidates 15-25 Home rows at once; each write schedules one
+        // whole-file snapshot this long after the first unwritten row, so a burst costs one or two
+        // rewrites of the up-to-128-entry file instead of one per row.
+        private const val DISK_FLUSH_DELAY_MS = 1_000L
 
         private data class CacheEntry(val row: CatalogRow, val storedAtMs: Long)
         private data class DiskEntry(val dtoJson: String, val storedAtMs: Long)
@@ -114,6 +126,7 @@ class CatalogRepositoryImpl @Inject constructor(
     private val diskFile: File by lazy { File(context.cacheDir, DISK_CACHE_FILE_NAME) }
     private val diskCache = ConcurrentHashMap<String, DiskEntry>()
     private val diskMutex = Mutex()
+    private val diskFlushPending = AtomicBoolean(false)
     @Volatile private var diskLoaded = false
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -288,9 +301,9 @@ class CatalogRepositoryImpl @Inject constructor(
                     "Catalog fetch success addonId=$addonId type=$type catalogId=$catalogId items=${catalogRow.items.size}"
                 )
                 catalogCache[url] = CacheEntry(catalogRow, System.currentTimeMillis())
-                // Fire-and-forget: flushDisk rewrites the whole cache file under
-                // diskMutex, so the fresh row must not wait behind it. Launched before
-                // the emit so a collector cancelled mid-emit still persists the row.
+                // Fire-and-forget on ioScope (the encode stays off this flow): the file write
+                // is coalesced (writeDiskRow), so the fresh row never waits behind it. Launched
+                // before the emit so a collector cancelled mid-emit still persists the row.
                 if (diskEligible) {
                     ioScope.launch {
                         try {
@@ -398,7 +411,7 @@ class CatalogRepositoryImpl @Inject constructor(
                             val key = keys.next()
                             val obj = root.getJSONObject(key)
                             val storedAt = obj.getLong("t")
-                            if (now - storedAt <= DISK_CACHE_MAX_AGE_MS) {
+                            if (obj.optInt("f") == DISK_CACHE_FORMAT && now - storedAt <= DISK_CACHE_MAX_AGE_MS) {
                                 diskCache[key] = DiskEntry(obj.getString("b"), storedAt)
                             }
                         }
@@ -452,16 +465,30 @@ class CatalogRepositoryImpl @Inject constructor(
                 .take(diskCache.size - DISK_CACHE_MAX_ENTRIES)
                 .forEach { diskCache.remove(it.key) }
         }
-        flushDisk()
+        scheduleDiskFlush()
+    }
+
+    /**
+     * One snapshot write [DISK_FLUSH_DELAY_MS] after the first row not yet on disk. A row put while
+     * a write is in flight (the flag is cleared before its snapshot) schedules the next, so the
+     * last row of a burst always lands; the snapshot is taken from [diskCache] at write time.
+     */
+    private fun scheduleDiskFlush() {
+        if (!diskFlushPending.compareAndSet(false, true)) return
+        ioScope.launch {
+            delay(DISK_FLUSH_DELAY_MS)
+            flushDisk()
+        }
     }
 
     private suspend fun flushDisk() {
         diskMutex.withLock {
+            diskFlushPending.set(false)
             withContext(Dispatchers.IO) {
                 runCatching {
                     val root = JSONObject()
                     diskCache.entries.forEach { (key, entry) ->
-                        root.put(key, JSONObject().put("b", entry.dtoJson).put("t", entry.storedAtMs))
+                        root.put(key, JSONObject().put("b", entry.dtoJson).put("t", entry.storedAtMs).put("f", DISK_CACHE_FORMAT))
                     }
                     // Atomic tmp+rename (house pattern for plain-JSON file caches):
                     // a crash mid-write must not leave a truncated blob that would
@@ -530,10 +557,12 @@ class CatalogRepositoryImpl @Inject constructor(
 }
 
 /**
- * Spec 102: the age ratings of two copies of one title in one page. The strictest US code either
- * copy knows (its rating or its non-US map's US entry) wins and the non-US ratings are dropped, as
- * the mappers do; with none, both copies' non-US ratings count together ([NonUsRatingBoards.union]),
- * so neither copy's stricter board is lost.
+ * Spec 102: the age ratings of two copies of one title in one page. Both copies' non-US ratings count
+ * together ([NonUsRatingBoards.union]), so neither copy's stricter board is lost. Of the US codes either
+ * copy knows (its rating or its non-US map's US entry), the one giving the strictest effective tier with
+ * the merged boards becomes the rating (Spec 167 A: a stricter code can stop the boards overruling, so
+ * the strictest code alone could loosen the title), and the merged map is kept only when its boards
+ * overrule that code, as the mappers do.
  */
 internal fun MetaPreview.withRatingsMerged(duplicate: MetaPreview): MetaPreview {
     val nonUs = NonUsRatingBoards.union(nonUsRatings, duplicate.nonUsRatings)
@@ -541,7 +570,11 @@ internal fun MetaPreview.withRatingsMerged(duplicate: MetaPreview): MetaPreview 
         ContentRatingCap.usRatingCode(ageRating),
         ContentRatingCap.usRatingCode(duplicate.ageRating),
         NonUsRatingBoards.usCodeOf(nonUs)
-    ).maxByOrNull { ContentRatingCap.tierOf(it)?.ordinal ?: -1 }
-    if (usCode != null) return copy(ageRating = usCode, nonUsRatings = emptyMap())
+    ).maxByOrNull { ContentRatingCap.effectiveTierOf(it, nonUs)?.ordinal ?: -1 }
+    val usTier = ContentRatingCap.tierOf(usCode)
+    if (usTier != null) {
+        val overruling = nonUs.takeIf { ContentRatingCap.boardsOverrule(usTier, it) != null }
+        return copy(ageRating = usCode, nonUsRatings = overruling.orEmpty())
+    }
     return copy(ageRating = ageRating ?: duplicate.ageRating, nonUsRatings = nonUs)
 }

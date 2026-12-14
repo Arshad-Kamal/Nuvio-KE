@@ -677,16 +677,10 @@
     <string name="playback_show_loading_status">إظهار حالة التحميل</string>
     <string name="playback_show_loading_status_sub">عرض خطوات التقدم أثناء تهيئة المشغل.</string>
     <string name="player_sync_line">مزامنة السطر</string>
-    <string name="subtitle_timing_press_sync">اضغط "مزامنة" عند سماع النص.</string>
-    <string name="subtitle_timing_sync_button">مزامنة</string>
     <string name="subtitle_timing_select_addon_first">إختر ملف ترجمة من إضافة أولًا.</string>
     <string name="subtitle_auto_sync_select_addon_track">إختر ملف ترجمة من إضافة للمزامنة التلقائية.</string>
     <string name="subtitle_auto_sync_applied">تم تطبيق المزامنة: %1$s</string>
     <string name="subtitle_timing_loading">جاري تحميل الترجمة…</string>
-    <string name="subtitle_timing_no_lines_found">لم يتم العثور على أسطر ترجمة في هذا الوقت.</string>
-    <string name="subtitle_timing_press_back_cancel">عد للخلف للإلغاء</string>
-    <string name="subtitle_timing_captured_at">تم التحديد عند %1$s</string>
-    <string name="subtitle_timing_capturing">يتم التحديد…</string>
 
 
     <!-- ParentalGuideOverlay -->

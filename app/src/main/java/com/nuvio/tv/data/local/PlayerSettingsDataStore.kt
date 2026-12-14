@@ -2,6 +2,7 @@ package com.nuvio.tv.data.local
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -359,6 +360,11 @@ data class PlayerSettings(
     /** Spec 93 P5: seconds "Rewind on resume" goes back, one of [RESUME_REWIND_VALUES]; 0 = Off. */
     val resumeRewindSeconds: Int = DEFAULT_RESUME_REWIND_SECONDS,
     val osdClockEnabled: Boolean = true,
+    /** Spec 173: the OSD's button layout and whether its title shows the logo (else text). */
+    val osdControlsLayout: OsdControlsLayout = OsdControlsLayout.CENTRED,
+    val osdTitleLogo: Boolean = true,
+    /** Spec 173 D18: first Back from plain playback asks before leaving (Back only, default on). */
+    val confirmExitPlayer: Boolean = true,
     val skipIntroEnabled: Boolean = true,
     val parentalGuideEnabled: Boolean = true,
     val autoSkipSegmentTypes: Set<AutoSkipSegmentType> = emptySet(),
@@ -685,6 +691,9 @@ class PlayerSettingsDataStore @Inject constructor(
     private val pauseOverlayEnabledKey = booleanPreferencesKey("pause_overlay_enabled")
     private val resumeRewindSecondsKey = intPreferencesKey("resume_rewind_seconds")
     private val osdClockEnabledKey = booleanPreferencesKey("osd_clock_enabled")
+    private val osdControlsLayoutKey = stringPreferencesKey("osd_controls_layout")
+    private val osdTitleLogoKey = booleanPreferencesKey("osd_title_logo")
+    private val confirmExitPlayerKey = booleanPreferencesKey("confirm_exit_player")
     private val skipIntroEnabledKey = booleanPreferencesKey("skip_intro_enabled")
     private val parentalGuideEnabledKey = booleanPreferencesKey("parental_guide_enabled")
     private val autoSkipSegmentTypesKey = stringSetPreferencesKey("auto_skip_segment_types")
@@ -935,6 +944,11 @@ class PlayerSettingsDataStore @Inject constructor(
                     ?.takeIf { it in PlayerSettings.RESUME_REWIND_VALUES }
                     ?: PlayerSettings.DEFAULT_RESUME_REWIND_SECONDS,
                 osdClockEnabled = prefs[osdClockEnabledKey] ?: true,
+                osdControlsLayout = prefs[osdControlsLayoutKey]
+                    ?.let { runCatching { OsdControlsLayout.valueOf(it) }.getOrNull() }
+                    ?: OsdControlsLayout.CENTRED,
+                osdTitleLogo = prefs[osdTitleLogoKey] ?: true,
+                confirmExitPlayer = prefs[confirmExitPlayerKey] ?: true,
                 skipIntroEnabled = prefs[skipIntroEnabledKey] ?: true,
                 parentalGuideEnabled = prefs[parentalGuideEnabledKey] ?: true,
                 autoSkipSegmentTypes = prefs[autoSkipSegmentTypesKey]
@@ -1290,6 +1304,24 @@ class PlayerSettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun setOsdControlsLayout(layout: OsdControlsLayout) {
+        store().edit { prefs ->
+            prefs[osdControlsLayoutKey] = layout.name
+        }
+    }
+
+    suspend fun setOsdTitleLogo(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[osdTitleLogoKey] = enabled
+        }
+    }
+
+    suspend fun setConfirmExitPlayer(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[confirmExitPlayerKey] = enabled
+        }
+    }
+
     suspend fun setSkipIntroEnabled(enabled: Boolean) {
         store().edit { prefs ->
             prefs[skipIntroEnabledKey] = enabled
@@ -1567,10 +1599,24 @@ class PlayerSettingsDataStore @Inject constructor(
     suspend fun setSubtitleTextColor(color: Int) { store().edit { it[subtitleTextColorKey] = color } }
     suspend fun setSubtitleBackgroundColor(color: Int) { store().edit { it[subtitleBackgroundColorKey] = color } }
     suspend fun setSubtitleEdgeStyle(style: SubtitleEdgeStyle) {
+        store().edit { prefs -> prefs.putSubtitleEdgeStyle(style) }
+    }
+
+    private fun MutablePreferences.putSubtitleEdgeStyle(style: SubtitleEdgeStyle) {
+        this[subtitleEdgeStyleKey] = style.name
+        // Older builds reading a synced profile blob only know the toggle.
+        this[subtitleOutlineEnabledKey] = style == SubtitleEdgeStyle.OUTLINE
+    }
+
+    /** Spec 172 S2: the preset's six fields in one edit, so the style never shows half a preset. */
+    suspend fun setSubtitlePreset(preset: SubtitleStylePreset) {
         store().edit { prefs ->
-            prefs[subtitleEdgeStyleKey] = style.name
-            // Older builds reading a synced profile blob only know the toggle.
-            prefs[subtitleOutlineEnabledKey] = style == SubtitleEdgeStyle.OUTLINE
+            prefs[subtitleSizeKey] = preset.size
+            prefs[subtitleBoldKey] = preset.bold
+            prefs[subtitleTextColorKey] = preset.textColor
+            prefs[subtitleBackgroundColorKey] = preset.backgroundColor
+            prefs.putSubtitleEdgeStyle(preset.edgeStyle)
+            prefs[subtitleOutlineColorKey] = preset.outlineColor
         }
     }
     suspend fun setSubtitleOutlineColor(color: Int) { store().edit { it[subtitleOutlineColorKey] = color } }

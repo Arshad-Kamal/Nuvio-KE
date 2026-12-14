@@ -116,10 +116,10 @@ internal object TrackSelectionResolver {
         data class InternalNoMatch(val variant: String) : SubtitleStep { override val keepsPending = false }
 
         /**
-         * Exact addon match (same addon, same id). [keepUntilMpvConfirms]: a carry onto MPV stays
-         * pending until MPV reports the addon track selected. That is only known after the
-         * selection, so [keepsPending] is false here and the controller asks
-         * [keepsPendingAfterSelect] instead.
+         * Matched addon subtitle (exact, same addon + language, or any addon in that language).
+         * [keepUntilMpvConfirms]: a carry onto MPV stays pending until MPV reports the addon
+         * track selected. That is only known after the selection, so [keepsPending] is false
+         * here and the controller asks [keepsPendingAfterSelect] instead.
          */
         data class AddonSelect(val addon: Subtitle, val keepUntilMpvConfirms: Boolean) : SubtitleStep {
             override val keepsPending = false
@@ -132,7 +132,7 @@ internal object TrackSelectionResolver {
         /** Addon list still loading or empty: keep it and hold the auto pick off. */
         data object AddonAwaitList : SubtitleStep { override val keepsPending = true }
 
-        /** List loaded, no exact match: drop it and let the auto pick run. */
+        /** List loaded, no match: drop it and let the auto pick run. */
         data object AddonNoMatch : SubtitleStep { override val keepsPending = false }
     }
 
@@ -148,6 +148,7 @@ internal object TrackSelectionResolver {
         carrySourceEngine: InternalPlayerEngine?,
         usingMpv: Boolean,
         sparseMpvSubtitleMetadata: Boolean,
+        streamSubtitleUrls: Set<String> = emptySet(),
         matchInternal: (RememberedTrackSelection, InternalPlayerEngine?) -> Int
     ): SubtitleStep = when (selection) {
         RememberedSubtitleSelection.Disabled ->
@@ -162,11 +163,23 @@ internal object TrackSelectionResolver {
             matchInternal = matchInternal
         )
         is RememberedSubtitleSelection.Addon -> {
-            // Exact match only: a looser one (same language) must not override the auto pick,
-            // which prefers embedded tracks over addon subtitles.
-            val match = addonSubtitles.firstOrNull {
-                it.addonName == selection.addonName && it.id == selection.id
-            }
+            // Exact pick first; once loaded, fall back to same add-on + language, then any add-on in that language (A9 Y2-7).
+            val addonListLoaded = !addonSubtitlesLoading && addonSubtitles.isNotEmpty()
+            val match = RememberedAddonSubtitleMatch.find(
+                pool = addonSubtitles,
+                addonName = selection.addonName,
+                id = selection.id,
+                language = selection.language,
+                allowLanguageMatch = addonListLoaded,
+                addonOf = { it.addonName },
+                idOf = { it.id },
+                languageMatches = { subtitle, language ->
+                    PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, language)
+                },
+                isStreamProvided = { it.url in streamSubtitleUrls },
+                rememberedText = listOfNotNull(selection.id, selection.url, selection.label).joinToString(" "),
+                textOf = { it.id + " " + it.url + " " + it.label.orEmpty() }
+            )?.first
             when {
                 match != null -> SubtitleStep.AddonSelect(
                     addon = match,

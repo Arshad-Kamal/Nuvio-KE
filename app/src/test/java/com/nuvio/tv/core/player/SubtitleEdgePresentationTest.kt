@@ -55,11 +55,40 @@ class SubtitleEdgePresentationTest {
         assertEquals(cyan, look.edgeColor)
     }
 
+    // Spec 162 S10 (A8 Y3-20): under Drop shadow the box is the caption window, so it casts no shadow.
+    @Test
+    fun exoDropShadowDrawsTheBoxAsTheWindow() {
+        val shadow = exoSubtitleLook(
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW, backgroundColor = box),
+            ownSsaStyle = false
+        )
+        assertEquals(Color.TRANSPARENT, shadow.backgroundColor)
+        assertEquals(box, shadow.windowColor)
+        assertEquals(SUBTITLE_SHADOW_COLOR, shadow.edgeColor)
+
+        val noBox = exoSubtitleLook(SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW), ownSsaStyle = false)
+        assertEquals(Color.TRANSPARENT, noBox.windowColor)
+
+        val outline = exoSubtitleLook(
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE, backgroundColor = box),
+            ownSsaStyle = false
+        )
+        assertEquals(box, outline.backgroundColor)
+        assertEquals(Color.TRANSPARENT, outline.windowColor)
+
+        val ownSsa = exoSubtitleLook(
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW, backgroundColor = box),
+            ownSsaStyle = true
+        )
+        assertEquals(Color.TRANSPARENT, ownSsa.backgroundColor)
+        assertEquals(Color.TRANSPARENT, ownSsa.windowColor)
+    }
+
+    // Arshad, Spec 162 M1 Q1 (e4b6f696): mpv keeps the shadow and leaves the box out (not upstream's box-wins).
     @Test
     fun mpvShadowIgnoresOutlineAndBox() {
         val edges = mpvSubtitleEdges(
-            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW, backgroundColor = box),
-            assSelected = false
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW, backgroundColor = box, outlineWidth = 5)
         )
         assertEquals(0.0, edges.outlineSize, 0.0)
         assertEquals(1.5, edges.shadowOffset, 0.0)
@@ -69,22 +98,36 @@ class SubtitleEdgePresentationTest {
 
     @Test
     fun mpvOutlineAndNoneKeepTheExistingMapping() {
-        val outline = mpvSubtitleEdges(SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE), assSelected = false)
+        val outline = mpvSubtitleEdges(SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE))
         assertEquals(1.0, outline.outlineSize, 0.0)
         assertEquals(0.0, outline.shadowOffset, 0.0)
         assertEquals("outline-and-shadow", outline.borderStyle)
-        val assOutline = mpvSubtitleEdges(
-            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE, outlineWidth = 4),
-            assSelected = true
-        )
-        assertEquals(4.0, assOutline.outlineSize, 0.0)
         val noneBoxed = mpvSubtitleEdges(
-            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.NONE, backgroundColor = box),
-            assSelected = false
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.NONE, backgroundColor = box, outlineWidth = 4)
         )
         assertEquals(0.0, noneBoxed.outlineSize, 0.0)
         assertEquals(5.0, noneBoxed.shadowOffset, 0.0)
         assertEquals("background-box", noneBoxed.borderStyle)
         assertEquals(box, noneBoxed.backColor)
+    }
+
+    // Spec 172 S4 (D6): level x 0.5 on mpv, so the default 2 is the old fixed 1.0; out-of-range stored values clamp.
+    @Test
+    fun mpvOutlineSizeFollowsTheWidthLevel() {
+        fun size(level: Int) = mpvSubtitleEdges(
+            SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE, outlineWidth = level)
+        ).outlineSize
+        assertEquals(0.5, size(1), 0.0)
+        assertEquals(2.5, size(5), 0.0)
+        assertEquals(2.5, size(9), 0.0)
+        assertEquals(0.5, size(0), 0.0)
+    }
+
+    @Test
+    fun exoOutlineLevelOnlyUnderOutline() {
+        assertEquals(4, SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.OUTLINE, outlineWidth = 4).exoOutlineWidthLevel())
+        assertEquals(2, SubtitleStyleSettings().exoOutlineWidthLevel())
+        assertNull(SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.NONE, outlineWidth = 4).exoOutlineWidthLevel())
+        assertNull(SubtitleStyleSettings(edgeStyle = SubtitleEdgeStyle.DROP_SHADOW).exoOutlineWidthLevel())
     }
 }

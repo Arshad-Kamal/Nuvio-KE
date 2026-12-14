@@ -68,6 +68,20 @@ class LibraryShelvesTest {
     }
 
     @Test
+    fun `WeTrakr's Waiting shelf sits right after Watching (Spec 166 G1)`() {
+        val entries = listOf(
+            entry("d", type = "series", list = TrackingListStatus.DROPPED),
+            entry("c", type = "series", list = TrackingListStatus.COMPLETED),
+            entry("h", type = "series", list = TrackingListStatus.ON_HOLD),
+            entry("p", type = "series", list = TrackingListStatus.PLAN_TO_WATCH),
+            entry("a", type = "series", list = TrackingListStatus.WAITING),
+            entry("w", type = "series", list = TrackingListStatus.WATCHING)
+        )
+        assertEquals(listOf("w", "a", "p", "h", "c", "d"), shelves(entries).map { it.entries.single().id })
+        assertEquals("${LibraryTypeTab.ALL_KEY}:list:waiting", shelves(entries)[1].key)
+    }
+
+    @Test
     fun `All lists the shelves in Q1 order, empty ones left out`() {
         val entries = listOf(
             entry("m1", addedAt = 2_000L, genres = listOf("Drama")),

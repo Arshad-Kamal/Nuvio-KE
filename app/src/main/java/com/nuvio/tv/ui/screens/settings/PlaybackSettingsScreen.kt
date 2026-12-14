@@ -174,6 +174,9 @@ internal fun PlaybackSettingsContent(
         onSetPauseOverlayEnabled = { enabled -> coroutineScope.launch { viewModel.setPauseOverlayEnabled(enabled) } },
         onSetResumeRewindSeconds = { seconds -> coroutineScope.launch { viewModel.setResumeRewindSeconds(seconds) } },
         onSetOsdClockEnabled = { enabled -> coroutineScope.launch { viewModel.setOsdClockEnabled(enabled) } },
+        onSetOsdControlsLayout = { layout -> coroutineScope.launch { viewModel.setOsdControlsLayout(layout) } },
+        onSetOsdTitleLogo = { enabled -> coroutineScope.launch { viewModel.setOsdTitleLogo(enabled) } },
+        onSetConfirmExitPlayer = { enabled -> coroutineScope.launch { viewModel.setConfirmExitPlayer(enabled) } },
         onSetSkipIntroEnabled = { enabled -> coroutineScope.launch { viewModel.setSkipIntroEnabled(enabled) } },
         onSetParentalGuideEnabled = { enabled -> coroutineScope.launch { viewModel.setParentalGuideEnabled(enabled) } },
         onSetAutoSkipSegmentTypeEnabled = { segmentType, enabled ->
@@ -226,6 +229,7 @@ internal fun PlaybackSettingsContent(
         onSetSubtitleSize = { newSize -> coroutineScope.launch { viewModel.setSubtitleSize(newSize) } },
         onSetSubtitleVerticalOffset = { newOffset -> coroutineScope.launch { viewModel.setSubtitleVerticalOffset(newOffset) } },
         onSetSubtitleBold = { bold -> coroutineScope.launch { viewModel.setSubtitleBold(bold) } },
+        onSetSubtitlePreset = { preset -> coroutineScope.launch { viewModel.setSubtitlePreset(preset) } },
         onSetUseForcedSubtitles = { enabled -> coroutineScope.launch { viewModel.setUseForcedSubtitles(enabled) } },
         onSetAddonSubtitlesEnabled = { enabled -> coroutineScope.launch { viewModel.setAddonSubtitlesEnabled(enabled) } },
         onSetSubtitleAutoSyncEnabled = { enabled -> coroutineScope.launch { viewModel.setSubtitleAutoSyncEnabled(enabled) } },
@@ -236,6 +240,7 @@ internal fun PlaybackSettingsContent(
             coroutineScope.launch { viewModel.setSubtitleStripSdh(enabled) }
         },
         onSetSubtitleEdgeStyle = { style -> coroutineScope.launch { viewModel.setSubtitleEdgeStyle(style) } },
+        onSetSubtitleOutlineWidth = { coroutineScope.launch { viewModel.setSubtitleOutlineWidth(it) } },
         onSetSubtitleHdrStyleEnabled = { coroutineScope.launch { viewModel.setSubtitleHdrStyleEnabled(it) } },
         onSetSubtitleHdrTextColor = { coroutineScope.launch { viewModel.setSubtitleHdrTextColor(it) } },
         onSetSubtitleHdrBrightness = { coroutineScope.launch { viewModel.setSubtitleHdrBrightnessPercent(it) } },

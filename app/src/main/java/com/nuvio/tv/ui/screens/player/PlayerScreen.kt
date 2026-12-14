@@ -9,6 +9,7 @@ import com.nuvio.tv.ui.components.marquee.LocalMarqueeToast
 import com.nuvio.tv.ui.components.marquee.MarqueeLoadingScreen
 import com.nuvio.tv.ui.components.marquee.formatRatingScore
 import com.nuvio.tv.ui.util.localizedGenreLabel
+import com.nuvio.tv.ui.util.requestFocusAfterFrames
 import com.nuvio.tv.ui.theme.NuvioMotion
 
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -100,6 +101,7 @@ import com.nuvio.tv.core.assessment.networkTestMinutesLeft
 import com.nuvio.tv.core.player.thumbnail.SeekThumbnailPreferences
 import com.nuvio.tv.core.player.thumbnail.SeekThumbnails
 import com.nuvio.tv.data.local.LibassRenderType
+import com.nuvio.tv.data.local.OsdControlsLayout
 import com.nuvio.tv.data.local.SubtitleStyleSettings
 import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.domain.model.WatchProgress
@@ -139,6 +141,8 @@ import com.nuvio.tv.core.player.isSkipIntroCanFocus
 
 /** How long the network test's notice stays (Spec 33, approved stage t-notice: 4 s). */
 private const val NETWORK_TEST_NOTICE_MS = 4_000L
+/** Spec 173 D15: how long the first Back's "press again" window stays open. */
+private const val EXIT_CONFIRM_WINDOW_MS = 3_000L
 
 @Composable
 fun PlayerScreen(
@@ -147,24 +151,48 @@ fun PlayerScreen(
     onPlaybackErrorBack: () -> Unit = { onBackPress(null, null, null, false, false) },
     onPlaybackEnded: ((nextVideoId: String?, nextSeason: Int?, nextEpisode: Int?, exitReason: PlayerExitReason?) -> Unit)? = null,
     /** Spec 33 D7: opens Settings › Buffer & network over the film; null = Settings is locked (no chip). */
-    onOpenNetworkSettings: (() -> Unit)? = null
+    onOpenNetworkSettings: (() -> Unit)? = null,
+    /**
+     * Spec 164 P5 (Arshad 404603cb): the episode playing now, on start and after every in-player switch, so a
+     * player restored after process death (Spec 113 D1: never started) leaves for Details on that episode.
+     */
+    onPlayingEpisodeChanged: (season: Int?, episode: Int?) -> Unit = { _, _ -> }
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    LaunchedEffect(uiState.currentSeason, uiState.currentEpisode) {
+        onPlayingEpisodeChanged(uiState.currentSeason, uiState.currentEpisode)
+    }
     // Spec 97 X6: hide addon and service names on this TV's player surfaces.
     val hideSourceNames by viewModel.hideSourceNames.collectAsState()
+    val userSubtitleFonts by viewModel.userSubtitleFonts.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val containerFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
     val progressBarFocusRequester = remember { FocusRequester() }
+    // Spec 173 Minimal: its icon row's entry (Up from the bar; Down from the skip pill or card).
+    val osdRowEntryFocusRequester = remember { FocusRequester() }
     val skipIntroFocusRequester = remember { FocusRequester() }
     val moreFocusRequester = remember { FocusRequester() }
     val episodesButtonFocusRequester = remember { FocusRequester() }
     val sourcesButtonFocusRequester = remember { FocusRequester() }
-    // The row button that opened the Episodes or Sources panel: focus returns to it when the
-    // panel closes (Arshad 2026-10-09, wave F), as the tray's Back returns to More.
+    val previousEpisodeButtonFocusRequester = remember { FocusRequester() }
+    val nextEpisodeButtonFocusRequester = remember { FocusRequester() }
+    // The OSD button that opened a panel: focus returns to it when the panel closes (Arshad
+    // 2026-10-09, wave F), as the tray's Back returns to More. The episode-change confirm panel uses
+    // it too, with the OSD's home button for its Play (Spec 177 D1).
     var panelOpenerFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    // Spec 173 D1: where the OSD's focus starts: Play (Centred) or the seek bar (Minimal, no Play).
+    val minimalOsd = uiState.osdControlsLayout == OsdControlsLayout.MINIMAL
+    val osdHomeFocusRequester = if (minimalOsd) progressBarFocusRequester else playPauseFocusRequester
+    // Down from the skip pill or the post-play card: the bar (Centred), Minimal's icon row (D9/D10:
+    // both sit above it). Hidden controls: none.
+    val overlayDownFocusRequester = when {
+        !uiState.showControls -> null
+        minimalOsd -> osdRowEntryFocusRequester
+        else -> progressBarFocusRequester
+    }
     var skipButtonActuallyVisible by remember { mutableStateOf(false) }
     var focusMoreAfterTrayClose by remember { mutableStateOf(false) }
     // Back from the Speed or Chapters panel reopens the tray on that pill (Spec 25 Q4); reset when it closes.
@@ -210,6 +238,13 @@ fun PlayerScreen(
     var subtitleTimingConsumeNextConfirmKeyUp by remember { mutableStateOf(false) }
     var exitDispatched by remember { mutableStateOf(false) }
     var externalHandoffInProgress by remember { mutableStateOf(false) }
+    // Spec 173 D15: Back with nothing open arms for 3 s; a second Back leaves, any other key disarms.
+    var exitConfirmArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(exitConfirmArmed) {
+        if (!exitConfirmArmed) return@LaunchedEffect
+        delay(EXIT_CONFIRM_WINDOW_MS)
+        exitConfirmArmed = false
+    }
 
     val exitPlayer: () -> Unit = exitPlayer@{
         if (exitDispatched) return@exitPlayer
@@ -292,6 +327,63 @@ fun PlayerScreen(
         }
     }
 
+    // Spec 173 S4: OSD Next / Previous opens a confirm panel before switching.
+    var episodeChangeConfirmTarget by remember { mutableStateOf<EpisodeChangeConfirmTarget?>(null) }
+    val episodeChangeConfirmEpisode = when (episodeChangeConfirmTarget) {
+        EpisodeChangeConfirmTarget.NEXT -> uiState.nextEpisode?.takeIf { it.hasAired }
+        EpisodeChangeConfirmTarget.PREVIOUS -> uiState.previousEpisode?.takeIf { it.hasAired }
+        null -> null
+    }?.takeIf { uiState.error == null && !shouldConfirmNextEpisodeOnEnd }
+    val episodeChangeConfirmOpen = episodeChangeConfirmEpisode != null
+    // The panel hands focus back to the OSD button that opened it (Spec 173 D17/D20) through the same
+    // opener channel the Episodes and Sources panels use (Spec 177 D1): the refocus effect below
+    // focuses it once the OSD is back, so nothing here has to remember a pending target.
+    val closeEpisodeChangeConfirm = { focus: FocusRequester? ->
+        episodeChangeConfirmTarget = null
+        if (focus != null) {
+            panelOpenerFocusRequester = focus
+            // The buttons live in the OSD: bring it back if it auto-hid behind the panel meanwhile.
+            // Not a toggle: a second dismiss must not hide what this one shows.
+            viewModel.showControls()
+        }
+    }
+    val cancelEpisodeChangeConfirm = {
+        closeEpisodeChangeConfirm(
+            when (episodeChangeConfirmTarget) {
+                EpisodeChangeConfirmTarget.NEXT -> nextEpisodeButtonFocusRequester
+                EpisodeChangeConfirmTarget.PREVIOUS -> previousEpisodeButtonFocusRequester
+                null -> null
+            }
+        )
+    }
+    // Where Back would really leave the player: plain playback, nothing open. Written once and used
+    // by both the arming branch of handleBackPress and the pill below, so a panel or an overlay that
+    // appears on its own (the pause overlay's timer, the end prompt, an error) hides the prompt and
+    // drops the window instead of leaving a prompt on screen for a Back that now does something else.
+    val exitConfirmAvailable = !uiState.showControls &&
+        !uiState.showLoadingOverlay &&
+        uiState.networkTestHold == null &&
+        !shouldConfirmNextEpisodeOnEnd &&
+        uiState.error == null &&
+        uiState.runtimeMismatch == null &&
+        !episodeChangeConfirmOpen &&
+        !uiState.showAudioOverlay &&
+        !uiState.showSubtitleOverlay &&
+        !uiState.showSpeedPanel &&
+        !uiState.showChaptersPanel &&
+        !uiState.showPauseOverlay &&
+        !uiState.showMoreDialog &&
+        !uiState.showSubtitleTimingDialog &&
+        !uiState.showSubtitleDelayOverlay &&
+        !uiState.showSourcesPanel &&
+        !uiState.showEpisodesPanel &&
+        uiState.postPlayMode == null &&
+        !skipButtonActuallyVisible &&
+        !uiState.showPlaybackStatsOverlay
+    LaunchedEffect(exitConfirmAvailable) {
+        if (!exitConfirmAvailable) exitConfirmArmed = false
+    }
+
     // The open sheet of each stream list (Sources; an episode's streams; Spec 65 P1): Back closes
     // it first, and it never outlives its panel. One state per panel, so a sheet left by one is
     // never drawn, even for a frame, by the other.
@@ -334,7 +426,11 @@ fun PlayerScreen(
     }
     LaunchedEffect(episodeStreamsShown) { if (!episodeStreamsShown) episodeSheet = null }
     val handleBackPress = handleBackPress@{
-        if (externalHandoffInProgress) return@handleBackPress
+        if (externalHandoffInProgress || exitDispatched) return@handleBackPress
+        // Spec 173 D15: this press consumes the armed window; only the exit branch below may arm a
+        // new one, so a Back that dismisses an overlay never leaves a stale window behind.
+        val wasExitConfirmArmed = exitConfirmArmed
+        exitConfirmArmed = false
         if (uiState.networkTestHold != null) {
             // Spec 33 D6: Back skips the network test this time; the film starts now.
             viewModel.onEvent(PlayerEvent.OnSkipNetworkTest)
@@ -345,6 +441,8 @@ fun PlayerScreen(
         } else if (uiState.runtimeMismatch != null) {
             // Spec 35: Back on the runtime warning = Pick another stream.
             viewModel.onEvent(PlayerEvent.OnRuntimeMismatchChoice(playAnyway = false))
+        } else if (episodeChangeConfirmOpen) {
+            cancelEpisodeChangeConfirm()
         } else if (uiState.showAudioOverlay || uiState.showSubtitleOverlay) {
             viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay)
         } else if (uiState.showSpeedPanel || uiState.showChaptersPanel) {
@@ -398,6 +496,8 @@ fun PlayerScreen(
             viewModel.hideControls()
         } else if (uiState.showPlaybackStatsOverlay) {
             viewModel.onEvent(PlayerEvent.OnHidePlaybackStats)
+        } else if (uiState.confirmExitPlayer && exitConfirmAvailable && !wasExitConfirmArmed) {
+            exitConfirmArmed = true
         } else {
             exitPlayer()
         }
@@ -556,10 +656,16 @@ fun PlayerScreen(
         uiState.showChaptersPanel,
         shouldConfirmNextEpisodeOnEnd,
         uiState.runtimeMismatch,
+        // A confirm-panel dismiss sets the opener without changing any other key, so the panel closing
+        // must re-run this to hand focus back (Spec 177 D1).
+        episodeChangeConfirmOpen,
     ) {
-        // The end prompt and the runtime warning focus their own buttons.
-        if (shouldConfirmNextEpisodeOnEnd || uiState.runtimeMismatch != null) return@LaunchedEffect
-        if (uiState.showControls && !uiState.showEpisodesPanel && !uiState.showSourcesPanel &&
+        // The end prompt, the episode-change confirm and the runtime warning focus their own buttons.
+        if (shouldConfirmNextEpisodeOnEnd || episodeChangeConfirmOpen || uiState.runtimeMismatch != null) {
+            return@LaunchedEffect
+        }
+        if (uiState.showControls &&
+            !uiState.showEpisodesPanel && !uiState.showSourcesPanel &&
             !uiState.showAudioOverlay && !uiState.showSubtitleOverlay &&
             !uiState.showSubtitleDelayOverlay &&
             !uiState.showSubtitleTimingDialog &&
@@ -569,12 +675,18 @@ fun PlayerScreen(
             !uiState.showMoreDialog
         ) {
             // Wait for AnimatedVisibility to finish, then focus the button that opened the closed
-            // panel, else Play/Pause (a requester not yet attached throws: runCatching).
+            // panel, else Play/Pause or Minimal's bar (a requester not yet attached throws: runCatching).
             kotlinx.coroutines.delay(250)
             val opener = panelOpenerFocusRequester
             panelOpenerFocusRequester = null
             if (opener == null || !runCatching { opener.requestFocus() }.getOrDefault(false)) {
-                runCatching { playPauseFocusRequester.requestFocus() }
+                // Read now, not at launch: the layout may change during the delay.
+                val home = if (uiState.osdControlsLayout == OsdControlsLayout.MINIMAL) {
+                    progressBarFocusRequester
+                } else {
+                    playPauseFocusRequester
+                }
+                runCatching { home.requestFocus() }
             }
         } else if (!uiState.showControls) {
             if (!uiState.showEpisodesPanel && !uiState.showSourcesPanel) panelOpenerFocusRequester = null
@@ -649,6 +761,11 @@ fun PlayerScreen(
             subtitleTimingConsumeNextConfirmKeyUp = false
         }
     }
+    LaunchedEffect(episodeChangeConfirmTarget, episodeChangeConfirmEpisode) {
+        if (episodeChangeConfirmTarget != null && episodeChangeConfirmEpisode == null) {
+            episodeChangeConfirmTarget = null
+        }
+    }
     // Closing the More tray: focus sits on a tray pill as the tray fades out, and the
     // controls/panels refocus effect (keyed on showControls and the panel flags) does not key on
     // showMoreDialog (that would also take focus on open). Move it to More now and once more
@@ -697,6 +814,12 @@ fun PlayerScreen(
                     }
                 }
 
+                // Spec 173 D15: any key other than Back / Escape (both returned above) disarms the
+                // exit-confirm pill without consuming the key.
+                if (exitConfirmArmed && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    exitConfirmArmed = false
+                }
+
                 if (keyEvent.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_CAPTIONS) {
                     return@onPreviewKeyEvent false
                 }
@@ -714,7 +837,8 @@ fun PlayerScreen(
                     !uiState.showSubtitleOverlay &&
                     !uiState.showSubtitleTimingDialog &&
                     !uiState.showSpeedPanel &&
-                    !uiState.showChaptersPanel
+                    !uiState.showChaptersPanel &&
+                    !episodeChangeConfirmOpen
                 ) {
                     viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay)
                 }
@@ -838,6 +962,7 @@ fun PlayerScreen(
                         uiState.showSubtitleDelayOverlay || uiState.showSubtitleTimingDialog ||
                         uiState.showMoreDialog ||
                         shouldConfirmNextEpisodeOnEnd ||
+                        episodeChangeConfirmOpen ||
                         uiState.runtimeMismatch != null ||
                         // Spec 75 S4: the error box's two buttons take D-pad Left/Right (no seek).
                         uiState.error != null ||
@@ -1207,6 +1332,14 @@ fun PlayerScreen(
                     delay(5_000L)
                 }
             }
+            // Spec 163 U5: the Usenet engine's counters (IO, at most 800 ms), only while a Usenet session plays.
+            var lastUsenetStats: UsenetStatsSample? = null
+            launch {
+                while (true) {
+                    lastUsenetStats = viewModel.sampleUsenetStats()
+                    delay(1_000L)
+                }
+            }
             while (true) {
                 val statsDisplay = statsHostView.display
                 // Active Display.Mode, not DisplayMetrics/Configuration: on Amlogic-class
@@ -1232,7 +1365,8 @@ fun PlayerScreen(
                     displayRateOptions,
                     statsActiveMode?.physicalWidth,
                     statsActiveMode?.physicalHeight,
-                    lastPingMs
+                    lastPingMs,
+                    lastUsenetStats
                 )
                 delay(1_000L)
             }
@@ -1331,10 +1465,36 @@ fun PlayerScreen(
             )
         }
 
+        if (episodeChangeConfirmEpisode != null) {
+            val isNext = episodeChangeConfirmTarget == EpisodeChangeConfirmTarget.NEXT
+            EpisodeChangeConfirmOverlay(
+                episode = episodeChangeConfirmEpisode,
+                isNext = isNext,
+                onPlay = {
+                    val target = episodeChangeConfirmTarget
+                    // Play keeps the OSD's focus on its own home button while the episode switch
+                    // searches (Spec 173 D17); the refocus effect hands focus back via the opener.
+                    closeEpisodeChangeConfirm(osdHomeFocusRequester)
+                    when (target) {
+                        EpisodeChangeConfirmTarget.NEXT -> viewModel.onEvent(PlayerEvent.OnPlayNextEpisode)
+                        EpisodeChangeConfirmTarget.PREVIOUS -> viewModel.onEvent(PlayerEvent.OnPlayPreviousEpisode)
+                        null -> Unit
+                    }
+                },
+                onCancel = cancelEpisodeChangeConfirm,
+                modifier = controlsDim
+            )
+        }
+
         // Skip pill bottom-left: above the OSD's seek bar with controls, lower without them. The
         // lift is read in the offset lambda (placement), so it never recomposes PlayerScreen.
         val skipLift by animateDpAsState(
-            targetValue = if (uiState.showControls) osdTokens.skipBottomControls - osdTokens.skipBottomHidden else 0.dp,
+            targetValue = if (uiState.showControls) {
+                (if (minimalOsd) osdTokens.minimalSkipBottomControls else osdTokens.skipBottomControls) -
+                    osdTokens.skipBottomHidden
+            } else {
+                0.dp
+            },
             animationSpec = tween(durationMillis = NuvioMotion.tokens.durations.fast),
             label = "skipLift"
         )
@@ -1348,8 +1508,10 @@ fun PlayerScreen(
         )
         // The in-tree Speed panel (U6e) lost the Dialog window's focus trap: Left from a speed (or
         // chapter) row must not land on Skip Intro; nor may the pill take focus from the pause
-        // overlay's cast row while it fades out (U6h).
+        // overlay's cast row while it fades out (U6h). Nor from the Manual sync panel (Spec 133).
         val skipIntroCanFocus = !skipStepsAside && !uiState.showSpeedPanel && !uiState.showChaptersPanel &&
+            !uiState.showSubtitleTimingDialog &&
+            !episodeChangeConfirmOpen &&
             !uiState.showPauseOverlay && uiState.runtimeMismatch == null &&
             isSkipIntroCanFocus(subtitleOverlayVisible = uiState.showSubtitleOverlay)
         SkipIntroButton(
@@ -1364,17 +1526,17 @@ fun PlayerScreen(
             suppressFocus = uiState.postPlayMode is PostPlayMode.AutoPlay || !skipIntroCanFocus,
             canFocus = skipIntroCanFocus,
             onSkip = {
-                // Spec 36/S10 (B7-18): the skip button leaves; hand focus to Play/Pause.
+                // Spec 36/S10 (B7-18): the skip button leaves; hand focus to Play/Pause (Minimal: the bar).
                 if (uiState.showControls) {
-                    runCatching { playPauseFocusRequester.requestFocus() }
+                    runCatching { osdHomeFocusRequester.requestFocus() }
                 }
                 viewModel.onEvent(PlayerEvent.OnSkipIntro)
             },
             onVisibilityChanged = { skipButtonActuallyVisible = it },
             onFocused = { viewModel.scheduleHideControls() },
             focusRequester = skipIntroFocusRequester,
-            downFocusRequester = if (uiState.showControls) progressBarFocusRequester else null,
-            upFocusRequester = if (uiState.showSubtitleDelayOverlay || uiState.showSubtitleTimingDialog) {
+            downFocusRequester = overlayDownFocusRequester,
+            upFocusRequester = if (uiState.showSubtitleDelayOverlay) {
                 if (subtitleDelayFocusTarget == SubtitleDelayFocusTarget.RESET) {
                     subtitleDelayResetFocusRequester
                 } else {
@@ -1414,7 +1576,11 @@ fun PlayerScreen(
             .align(Alignment.BottomEnd)
             .padding(
                 end = NuvioTheme.layout.tvSafeHorizontal,
-                bottom = if (uiState.showControls) osdTokens.postPlayBottomControls else 30.dp
+                bottom = when {
+                    !uiState.showControls -> 30.dp
+                    minimalOsd -> osdTokens.minimalPostPlayBottomControls
+                    else -> osdTokens.postPlayBottomControls
+                }
             )
             .zIndex(2.1f)
             .then(postPlayDim)
@@ -1430,7 +1596,7 @@ fun PlayerScreen(
             blurUnwatchedEpisodes = uiState.blurUnwatchedEpisodes,
             accent = osdAccent,
             nextEpisodeFocusRequester = nextEpisodeFocusRequester,
-            progressBarFocusRequester = if (uiState.showControls) progressBarFocusRequester else null,
+            progressBarFocusRequester = overlayDownFocusRequester,
             leftFocusRequester = if (skipButtonActuallyVisible) skipIntroFocusRequester else null,
             onPlayNext = { viewModel.onEvent(PlayerEvent.OnPlayNextEpisode) },
             onContinueStillWatching = { viewModel.onEvent(PlayerEvent.OnStillWatchingContinue) },
@@ -1491,6 +1657,9 @@ fun PlayerScreen(
             moreFocusRequester = moreFocusRequester,
             episodesButtonFocusRequester = episodesButtonFocusRequester,
             sourcesButtonFocusRequester = sourcesButtonFocusRequester,
+            previousFocusRequester = previousEpisodeButtonFocusRequester,
+            nextFocusRequester = nextEpisodeButtonFocusRequester,
+            rowEntryFocusRequester = osdRowEntryFocusRequester,
             seekBarUpFocusRequester = when {
                 skipButtonActuallyVisible -> skipIntroFocusRequester
                 uiState.postPlayMode is PostPlayMode.AutoPlay -> nextEpisodeFocusRequester
@@ -1524,8 +1693,16 @@ fun PlayerScreen(
             onToggleAspect = { viewModel.onEvent(PlayerEvent.OnToggleAspectRatio) },
             onToggleStats = { viewModel.onEvent(PlayerEvent.OnTogglePlaybackStats) },
             onSwitchEngine = { viewModel.onEvent(PlayerEvent.OnSwitchInternalPlayerEngine) },
-            onPlayNextEpisode = { viewModel.onEvent(PlayerEvent.OnPlayNextEpisode) },
-            onPlayPreviousEpisode = { viewModel.onEvent(PlayerEvent.OnPlayPreviousEpisode) },
+            onPlayNextEpisode = {
+                if (uiState.nextEpisode?.hasAired == true) {
+                    episodeChangeConfirmTarget = EpisodeChangeConfirmTarget.NEXT
+                }
+            },
+            onPlayPreviousEpisode = {
+                if (uiState.previousEpisode?.hasAired == true && uiState.previousEpisodeSearch == null) {
+                    episodeChangeConfirmTarget = EpisodeChangeConfirmTarget.PREVIOUS
+                }
+            },
             onOpenExternalPlayer = openExternalPlayer,
             onInteraction = {
                 viewModel.scheduleHideControls()
@@ -1631,6 +1808,14 @@ fun PlayerScreen(
         ) {
             OsdMiniSeek(viewModel = viewModel, chapters = uiState.chapters, glow = osdAccent)
         }
+
+        ExitConfirmPill(
+            visible = exitConfirmArmed && exitConfirmAvailable,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(1.5f)
+                .then(controlsDim)
+        )
 
         // Episodes/streams side panel (slides in from right)
         AnimatedVisibility(
@@ -1756,7 +1941,8 @@ fun PlayerScreen(
                     currentStreamInfoHash = uiState.currentStreamInfoHash,
                     currentStreamFileIdx = uiState.currentStreamFileIdx,
                     currentStreamAddonName = uiState.currentStreamAddonName,
-                    currentStreamUrl = uiState.currentStreamUrl
+                    currentStreamUrl = uiState.currentStreamUrl,
+                    currentStreamUsenetHandle = uiState.currentStreamUsenetHandle
                 )
                 StreamSourcesPanel(
                     isLoading = uiState.isLoadingSourceStreams,
@@ -1852,7 +2038,8 @@ fun PlayerScreen(
                 .zIndex(2.6f)
                 .then(controlsDim),
             hideSourceNames = hideSourceNames,
-            autoSyncedSubtitleKey = uiState.autoSyncedSubtitleKey
+            autoSyncedSubtitleKey = uiState.autoSyncedSubtitleKey,
+            userSubtitleFonts = userSubtitleFonts
         )
 
         PlayerOverlayScaffold(
@@ -1874,8 +2061,7 @@ fun PlayerScreen(
                 .then(controlsDim)
         ) {
             val panelTokens = NuvioTheme.marquee.playerPanel
-            // Stage 9: a flat scrim under the centred shell.
-            Box(modifier = Modifier.fillMaxSize().background(panelTokens.syncScrim))
+            // No scrim (Spec 133): the subtitle under the panel must stay readable.
             SubtitleTimingDialogHost(
                 viewModel = viewModel,
                 modifier = Modifier
@@ -1884,14 +2070,20 @@ fun PlayerScreen(
                 subtitleDelayMs = uiState.subtitleDelayMs,
                 selectedAddonSubtitle = uiState.selectedAddonSubtitle,
                 cues = uiState.subtitleManualSyncCues,
-                capturedVideoMs = uiState.subtitleManualSyncCapturedVideoMs,
                 statusMessage = uiState.subtitleManualSyncStatus,
                 errorMessage = uiState.subtitleManualSyncError,
                 isLoadingCues = uiState.subtitleManualSyncLoading,
-                onCaptureNow = { viewModel.onEvent(PlayerEvent.OnCaptureSubtitleManualSyncTime) },
                 onCueSelected = { cue ->
                     viewModel.onEvent(PlayerEvent.OnApplySubtitleManualSyncCue(cue.startTimeMs))
-                }
+                },
+                // A rebuffer under the tool's own play reads isPlaying false on Exo: still playing to the panel.
+                isPlaying = uiState.isPlaying ||
+                    (uiState.isBuffering && uiState.subtitleManualSyncPlayIntent),
+                glow = osdAccent,
+                onTogglePlayback = { viewModel.onEvent(PlayerEvent.OnToggleManualSyncPlayback) },
+                onReplay = { viewModel.onEvent(PlayerEvent.OnReplayManualSync) },
+                // The panel's own Reset: no delay strip over it.
+                onReset = { viewModel.onEvent(PlayerEvent.OnResetSubtitleDelay(showOverlay = false)) }
             )
         }
 
@@ -2211,12 +2403,15 @@ private fun SubtitleTimingDialogHost(
     subtitleDelayMs: Int,
     selectedAddonSubtitle: Subtitle?,
     cues: List<SubtitleSyncCue>,
-    capturedVideoMs: Long?,
     statusMessage: String?,
     errorMessage: String?,
     isLoadingCues: Boolean,
-    onCaptureNow: () -> Unit,
-    onCueSelected: (SubtitleSyncCue) -> Unit
+    onCueSelected: (SubtitleSyncCue) -> Unit,
+    isPlaying: Boolean,
+    glow: () -> Color,
+    onTogglePlayback: () -> Unit,
+    onReplay: () -> Unit,
+    onReset: () -> Unit
 ) {
     val playbackTimeline by viewModel.playbackTimeline.collectAsState()
 
@@ -2226,12 +2421,15 @@ private fun SubtitleTimingDialogHost(
         subtitleDelayMs = subtitleDelayMs,
         selectedAddonSubtitle = selectedAddonSubtitle,
         cues = cues,
-        capturedVideoMs = capturedVideoMs,
         statusMessage = statusMessage,
         errorMessage = errorMessage,
         isLoadingCues = isLoadingCues,
-        onCaptureNow = onCaptureNow,
-        onCueSelected = onCueSelected
+        onCueSelected = onCueSelected,
+        isPlaying = isPlaying,
+        glow = glow,
+        onTogglePlayback = onTogglePlayback,
+        onReplay = onReplay,
+        onReset = onReset
     )
 }
 
@@ -2347,6 +2545,11 @@ private enum class SubtitleDelayFocusTarget {
     SLIDER,
     RESET,
     SYNC_LINE
+}
+
+private enum class EpisodeChangeConfirmTarget {
+    NEXT,
+    PREVIOUS
 }
 
 /** Watched far enough to count as completed on exit or external hand-off. */

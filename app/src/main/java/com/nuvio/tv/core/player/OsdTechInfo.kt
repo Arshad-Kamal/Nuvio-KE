@@ -220,6 +220,20 @@ private const val HDR_TYPE_SDR = "SDR"
 private const val HDR_TYPE_DOLBY_VISION = "Dolby Vision"
 private const val HDR_TYPE_HDR10 = "HDR10"
 private const val HDR_TYPE_HLG = "HLG"
+/**
+ * False when an HEVC, AV1 or VP9 track names no colour transfer anywhere ([colorTransfer] is the
+ * container's, else the SPS's, else [Format.NO_VALUE]): the TV may still be sent HDR, so the missing
+ * data must not read as SDR. AVC with no colour data is SDR.
+ */
+internal fun videoDynamicRangeKnown(mimeType: String?, colorTransfer: Int): Boolean {
+    val mime = mimeType?.lowercase()
+    return mime == MimeTypes.VIDEO_DOLBY_VISION ||
+        colorTransfer != Format.NO_VALUE ||
+        mime !in HDR_CAPABLE_VIDEO_MIMES
+}
+
+private val HDR_CAPABLE_VIDEO_MIMES = setOf(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_AV1, MimeTypes.VIDEO_VP9)
+
 /** An output type from [friendlyVideoHdrType] the TV receives as HDR (Spec 62 D7). */
 internal fun isHdrOutputType(type: String?): Boolean =
     type == HDR_TYPE_DOLBY_VISION || type == HDR_TYPE_HDR10 || type == HDR_TYPE_HLG
@@ -236,6 +250,11 @@ internal fun friendlyVideoHdrType(
     dvConversionOccurred: Boolean
 ): String? {
     val isDolbyVisionMime = mimeType?.lowercase() == MimeTypes.VIDEO_DOLBY_VISION
+    // A base-layer mode is armed per playback (AUTO), so a plain AVC/SDR file can land in it: only a DV or
+    // HEVC track with no transfer is assumed to be the HDR10 base layer.
+    val baseLayerDefault = HDR_TYPE_HDR10.takeIf {
+        isDolbyVisionMime || mimeType?.lowercase() == MimeTypes.VIDEO_H265
+    }
     fun fromTransfer(): String? = when (colorTransfer) {
         C.COLOR_TRANSFER_ST2084 -> HDR_TYPE_HDR10
         C.COLOR_TRANSFER_HLG -> HDR_TYPE_HLG
@@ -244,9 +263,9 @@ internal fun friendlyVideoHdrType(
     }
     return when {
         // Ignore DV data: output is HDR10/SDR, never Dolby Vision.
-        effectiveModeName == "HDR10_BASE_LAYER" -> fromTransfer() ?: HDR_TYPE_HDR10
+        effectiveModeName == "HDR10_BASE_LAYER" -> fromTransfer() ?: baseLayerDefault
         // DV RPU stripped: output is HDR10 base layer, never Dolby Vision.
-        effectiveModeName == "STRIP_DV" -> fromTransfer() ?: HDR_TYPE_HDR10
+        effectiveModeName == "STRIP_DV" -> fromTransfer() ?: baseLayerDefault
         // DV8.1 conversion, but only label it DV if a conversion actually ran. AUTO arms
         // this mode for every file on a DV display, so plain SDR/HDR10 lands here too.
         effectiveModeName == "DV81_LIBDOVI" && dvConversionOccurred -> HDR_TYPE_DOLBY_VISION

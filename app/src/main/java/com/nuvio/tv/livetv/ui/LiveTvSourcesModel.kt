@@ -141,7 +141,8 @@ object LiveTvSourcesModel {
 
     /**
      * The guide presets ([presets], default [LiveSourceManager.GUIDE_PRESETS]) Sources offers: each
-     * whose fit (a service's stream URL id, or a country) some listed (not lost) channel has and
+     * whose fit (a service's id, from a stream URL or learned from a tuned stream, Spec 176 G1; or a
+     * country) some listed (not lost) channel has and
      * none of whose guide URLs a source holds; most channels first, preset order on ties. More
      * than [FOLD_PRESETS] fold into one row (D11).
      */

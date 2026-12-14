@@ -14,7 +14,9 @@ data class Subtitle(
     val headers: Map<String, String>? = null,
     /** The addon's release name for this file (OpenSubtitles movieReleaseName, else its file name). */
     val releaseName: String? = null,
-    val releaseGroup: String? = null
+    val releaseGroup: String? = null,
+    /** The addon's Stremio `label` for this subtitle (display text, one line, capped); null when absent or blank. */
+    val label: String? = null
 ) {
     fun getDisplayLanguage(): String = languageCodeToName(lang)
 

@@ -65,6 +65,7 @@ data class LayoutSettingsUiState(
     val nextUpFromFurthestEpisode: Boolean = true,
     val showUnairedNextUp: Boolean = true,
     val continueWatchingEnabled: Boolean = true,
+    val calendarEnabled: Boolean = true,
     val continueWatchingSortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
     val continueWatchingCardStyle: ContinueWatchingCardStyle = ContinueWatchingCardStyle.CARD,
 )
@@ -90,6 +91,7 @@ sealed class LayoutSettingsEvent {
     data class SetShowFullReleaseDate(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetNextUpFromFurthestEpisode(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetShowUnairedNextUp(val enabled: Boolean) : LayoutSettingsEvent()
+    data class SetCalendarEnabled(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetContinueWatchingEnabled(val enabled: Boolean) : LayoutSettingsEvent()
     data class SetContinueWatchingSortMode(val mode: ContinueWatchingSortMode) : LayoutSettingsEvent()
     data class SetContinueWatchingCardStyle(val style: ContinueWatchingCardStyle) : LayoutSettingsEvent()
@@ -158,6 +160,7 @@ class LayoutSettingsViewModel @Inject constructor(
         layoutPreferenceDataStore.showFullReleaseDate.bindTo { copy(showFullReleaseDate = it) }
         layoutPreferenceDataStore.nextUpFromFurthestEpisode.bindTo { copy(nextUpFromFurthestEpisode = it) }
         layoutPreferenceDataStore.showUnairedNextUp.bindTo { copy(showUnairedNextUp = it) }
+        layoutPreferenceDataStore.calendarEnabled.bindTo { copy(calendarEnabled = it) }
         layoutPreferenceDataStore.continueWatchingEnabled.bindTo { copy(continueWatchingEnabled = it) }
         layoutPreferenceDataStore.continueWatchingSortMode.bindTo { copy(continueWatchingSortMode = it) }
         layoutPreferenceDataStore.continueWatchingCardStyle.bindTo { copy(continueWatchingCardStyle = it) }
@@ -214,6 +217,7 @@ class LayoutSettingsViewModel @Inject constructor(
             is LayoutSettingsEvent.SetShowFullReleaseDate -> setShowFullReleaseDate(event.enabled)
             is LayoutSettingsEvent.SetNextUpFromFurthestEpisode -> setNextUpFromFurthestEpisode(event.enabled)
             is LayoutSettingsEvent.SetShowUnairedNextUp -> setShowUnairedNextUp(event.enabled)
+            is LayoutSettingsEvent.SetCalendarEnabled -> setCalendarEnabled(event.enabled)
             is LayoutSettingsEvent.SetContinueWatchingEnabled -> setContinueWatchingEnabled(event.enabled)
             is LayoutSettingsEvent.SetContinueWatchingSortMode -> setContinueWatchingSortMode(event.mode)
             is LayoutSettingsEvent.SetContinueWatchingCardStyle -> setContinueWatchingCardStyle(event.style)
@@ -431,6 +435,13 @@ class LayoutSettingsViewModel @Inject constructor(
         if (_uiState.value.showUnairedNextUp == enabled) return
         viewModelScope.launch {
             layoutPreferenceDataStore.setShowUnairedNextUp(enabled)
+        }
+    }
+
+    private fun setCalendarEnabled(enabled: Boolean) {
+        if (_uiState.value.calendarEnabled == enabled) return
+        viewModelScope.launch {
+            layoutPreferenceDataStore.setCalendarEnabled(enabled)
         }
     }
 

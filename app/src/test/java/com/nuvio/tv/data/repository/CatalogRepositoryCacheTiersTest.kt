@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -48,12 +49,16 @@ class CatalogRepositoryCacheTiersTest {
         )
     }
 
-    private suspend fun CatalogRepositoryImpl.rows(skip: Int = 0, extraArgs: Map<String, String> = emptyMap()) =
+    private suspend fun CatalogRepositoryImpl.rows(
+        skip: Int = 0,
+        extraArgs: Map<String, String> = emptyMap(),
+        catalogId: String = "top"
+    ) =
         getCatalog(
             addonBaseUrl = "https://addon.example",
             addonId = "addon",
             addonName = "Addon",
-            catalogId = "top",
+            catalogId = catalogId,
             catalogName = "Top",
             type = "movie",
             skip = skip,
@@ -157,5 +162,40 @@ class CatalogRepositoryCacheTiersTest {
         val emitted = repository(api).rows()
         assertEquals(listOf(listOf("tt1")), emitted.map { it.ids() })
         assertTrue(emitted.none { it is NetworkResult.Error })
+    }
+
+    // Spec 180 S1: the disk write is coalesced into one delayed whole-file snapshot per burst.
+
+    @Test
+    fun `a revalidation burst lands in one delayed snapshot holding every row`() = runTest {
+        val api = mockk<AddonApi>()
+        coEvery { api.getCatalog(any()) } returns Response.success(payload("tt1"))
+        val repository = repository(api)
+        repeat(20) { repository.rows(catalogId = "c$it") }
+        // The first write waits out the coalescing window (1 s) instead of rewriting per row.
+        assertFalse(diskFile.exists())
+        assertEquals(20, awaitDiskKeys(20).size)
+        // A second instance (a cold start) reads every row of the burst back.
+        val api2 = mockk<AddonApi>()
+        coEvery { api2.getCatalog(any()) } throws IOException("offline")
+        val second = repository(api2)
+        repeat(20) { assertEquals(listOf(listOf("tt1")), second.rows(catalogId = "c$it").map { r -> r.ids() }) }
+    }
+
+    @Test
+    fun `a row put after a snapshot landed is written by the next one`() = runTest {
+        val api = mockk<AddonApi>()
+        coEvery { api.getCatalog(any()) } returns Response.success(payload("tt1"))
+        val repository = repository(api)
+        repository.rows(catalogId = "first")
+        awaitDiskKeys(1)
+        repository.rows(catalogId = "second")
+        assertEquals(
+            setOf(
+                "https://addon.example/catalog/movie/first.json",
+                "https://addon.example/catalog/movie/second.json"
+            ),
+            awaitDiskKeys(2)
+        )
     }
 }

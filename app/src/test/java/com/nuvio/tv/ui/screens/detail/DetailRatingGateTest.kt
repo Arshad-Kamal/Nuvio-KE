@@ -46,6 +46,37 @@ class DetailRatingGateTest {
     }
 
     @Test
+    fun `boards that overrule the US rating name the age they rate it (Spec 167 A)`() {
+        val teensLimit = ActiveRatingLimit(ContentRatingCap.TEENS, "Zayn")
+        assertEquals(
+            DetailRatingBlock(title = "Tears of Steel", rating = "TV-PG", limit = teensLimit, abroadAge = 15),
+            detailRatingBlock(meta("TV-PG", mapOf("GB" to "15", "DE" to "16", "KR" to "15")), teensLimit, fromTmdbFallback = false)
+        )
+        assertEquals(
+            DetailRatingBlock(title = "Tears of Steel", rating = "TV-Y", limit = olderKids, abroadAge = 18),
+            detailRatingBlock(meta("TV-Y", mapOf("GB" to "18", "DE" to "18", "KR" to "19")), olderKids, fromTmdbFallback = false)
+        )
+        assertEquals(
+            DetailRatingBlock(title = "Tears of Steel", rating = "TV-Y", limit = olderKids, abroadAge = 10),
+            detailRatingBlock(meta("TV-Y", mapOf("GB" to "12", "DE" to "12", "KR" to "12")), olderKids, fromTmdbFallback = false)
+        )
+        // The US code from the map's own US entry is cross-checked the same way.
+        assertEquals(
+            DetailRatingBlock(title = "Tears of Steel", rating = "TV-Y", limit = olderKids, abroadAge = 15),
+            detailRatingBlock(
+                meta(null, mapOf("US" to "TV-Y", "GB" to "15", "DE" to "16", "KR" to "15")),
+                olderKids,
+                fromTmdbFallback = false
+            )
+        )
+        // A US rating above the limit that the boards do not overrule keeps the plain copy.
+        assertEquals(
+            DetailRatingBlock(title = "Tears of Steel", rating = "TV-14", limit = olderKids),
+            detailRatingBlock(meta("TV-14", mapOf("GB" to "12", "DE" to "12", "KR" to "15")), olderKids, fromTmdbFallback = false)
+        )
+    }
+
+    @Test
     fun `a TMDB fallback meta blocks as unrated even with an allowed-looking rating`() {
         assertEquals(
             DetailRatingBlock(title = "Tears of Steel", rating = null, limit = olderKids),

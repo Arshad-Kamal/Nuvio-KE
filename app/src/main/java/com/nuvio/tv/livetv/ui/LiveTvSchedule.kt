@@ -61,10 +61,13 @@ object LiveTvSchedule {
     fun cleaned(programmes: List<EpgProgramme>): List<EpgProgramme> {
         val seen = HashSet<Triple<Long, Long, String>>()
         return programmes
-            .filter { !it.title.trim().equals(NO_DATA, ignoreCase = true) }
+            .filter { !isNoData(it) }
             .sortedBy { it.startMs }
             .filter { seen.add(Triple(it.startMs, it.stopMs, it.title)) }
     }
+
+    /** free-epg.de's "No Data" filler: a gap, never a programme. */
+    fun isNoData(p: EpgProgramme): Boolean = p.title.trim().equals(NO_DATA, ignoreCase = true)
 
     /** Today ([dayOffset] 0) or tomorrow (1) of [programmes] at [nowMs] in [zone]. */
     fun day(programmes: List<EpgProgramme>, nowMs: Long, zone: ZoneId, dayOffset: Int): ScheduleDay {

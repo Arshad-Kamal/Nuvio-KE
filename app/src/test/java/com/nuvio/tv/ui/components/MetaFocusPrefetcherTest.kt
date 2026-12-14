@@ -1,17 +1,21 @@
 package com.nuvio.tv.ui.components
 
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
+import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.repository.MetaRepository
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -155,5 +159,55 @@ class MetaFocusPrefetcherTest {
         runCurrent()
 
         assertEquals(emptyList<String>(), requested)
+    }
+
+    // Spec 170: the Library hero's lookups take real landscape art only, never the poster.
+
+    private fun meta(background: String?) = Meta(
+        id = "tt0111161", type = ContentType.MOVIE, name = "The Shawshank Redemption", poster = POSTER,
+        posterShape = PosterShape.POSTER, background = background, logo = null, description = null,
+        releaseInfo = null, imdbRating = null, genres = emptyList(), runtime = null, director = emptyList(),
+        cast = emptyList(), videos = emptyList(), country = null, awards = null, language = null, links = emptyList()
+    )
+
+    private fun fetching(vararg results: NetworkResult<Meta>): MetaFocusPrefetcher {
+        val repository = mockk<MetaRepository>()
+        every { repository.getMetaFromAllAddons(any(), any(), any()) } returns flowOf(*results)
+        return MetaFocusPrefetcher(repository)
+    }
+
+    @Test
+    fun `the cached landscape backdrop is the meta background, never its poster`() {
+        val repository = mockk<MetaRepository>()
+        every { repository.getCachedMeta("movie", "a") } returns meta(background = BACKDROP)
+        every { repository.getCachedMeta("movie", "b") } returns meta(background = null)
+        every { repository.getCachedMeta("movie", "c") } returns null
+        val prefetcher = MetaFocusPrefetcher(repository)
+
+        assertEquals(BACKDROP, prefetcher.cachedLandscapeBackdrop("a", "movie"))
+        assertNull(prefetcher.cachedLandscapeBackdrop("b", "movie"))
+        assertNull(prefetcher.cachedLandscapeBackdrop("c", "movie"))
+    }
+
+    @Test
+    fun `the fetched landscape backdrop skips Loading and takes the meta background`() = runTest {
+        val prefetcher = fetching(NetworkResult.Loading, NetworkResult.Success(meta(background = BACKDROP)))
+        assertEquals(BACKDROP, prefetcher.landscapeBackdrop("a", "movie"))
+    }
+
+    @Test
+    fun `a fetched meta with only a poster gives no landscape backdrop`() = runTest {
+        assertNull(fetching(NetworkResult.Success(meta(background = null))).landscapeBackdrop("a", "movie"))
+    }
+
+    @Test
+    fun `a failed or empty fetch gives no landscape backdrop`() = runTest {
+        assertNull(fetching(NetworkResult.Error("offline")).landscapeBackdrop("a", "movie"))
+        assertNull(fetching(NetworkResult.Loading).landscapeBackdrop("a", "movie"))
+    }
+
+    private companion object {
+        const val POSTER = "https://image.tmdb.org/t/p/w500/poster.jpg"
+        const val BACKDROP = "https://image.tmdb.org/t/p/original/backdrop.jpg"
     }
 }

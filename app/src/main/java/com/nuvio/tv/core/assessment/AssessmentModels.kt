@@ -83,8 +83,9 @@ data class AssessmentResult(
  * rows and no-change rows stay null by construction. The Internal Engine
  * row is deliberately advisory-only and never enters the plan.
  *
- * Second producer: ShieldPreset (core/assessment/ShieldPreset.kt) hand-fills
- * a plan for the reference device, including the three fields at the end.
+ * ShieldPreset (core/assessment/ShieldPreset.kt) hand-fills a plan for the
+ * reference device, including the three fields at the end; the device setup
+ * (DeviceSetupFormula) copies its resolution matching and auto-switch.
  * The engine sets the back-buffer pair too (0 / off on the low-RAM tiers);
  * autoSwitchInternalPlayerOnError is preset-only (no device-derivable
  * recommendation — docs/project/device-assessment-analysis-2026-08-28.md F2).

@@ -115,6 +115,41 @@ class TrackPreferenceDataStoreTest {
         }
     }
 
+    @Test
+    fun `an addon subtitle label round-trips and an entry stored before the field loads without one`() = runTest {
+        val harness = harness()
+        val pref = allNull().copy(
+            subtitleType = "ADDON",
+            subtitleLanguage = "en",
+            addonSubtitleId = "os-1",
+            addonSubtitleUrl = "https://subs.example/os-1.srt",
+            addonSubtitleAddonName = "OpenSubtitles",
+            addonSubtitleLabel = "English (Forced)"
+        )
+        harness.store.save("tt1", pref)
+        assertEquals(pref, harness.store.load("tt1"))
+        val restored = harness.store.load("tt1")?.toTrackPreference()?.subtitle
+        assertEquals(
+            "English (Forced)",
+            (restored as com.nuvio.tv.core.player.PlayerRuntimeController.RememberedSubtitleSelection.Addon).label
+        )
+
+        // An entry written before the field existed carries no label key: it must still load, with
+        // no label, rather than dropping the remembered choice.
+        harness.backing.updateData { prefs ->
+            val mutable = prefs.toMutablePreferences()
+            mutable.remove(androidx.datastore.preferences.core.stringPreferencesKey("sub_addon_label|tt1"))
+            mutable
+        }
+        val old = harness.store.load("tt1")
+        assertNull(old?.addonSubtitleLabel)
+        val oldRestored = old?.toTrackPreference()?.subtitle
+        assertEquals(
+            null,
+            (oldRestored as com.nuvio.tv.core.player.PlayerRuntimeController.RememberedSubtitleSelection.Addon).label
+        )
+    }
+
     private fun allNull() = PersistedTrackPreference(
         subtitleType = null,
         subtitleLanguage = null,

@@ -661,16 +661,10 @@
     <string name="playback_show_loading_status">ローディングステータスを表示</string>
     <string name="playback_show_loading_status_sub">プレーヤー初期化中のステップバイステップの進捗を表示します。</string>
     <string name="player_sync_line">ライン同期</string>
-    <string name="subtitle_timing_press_sync">セリフを聞いたら「同期」を押してください。</string>
-    <string name="subtitle_timing_sync_button">同期</string>
     <string name="subtitle_timing_select_addon_first">最初にアドオン字幕トラックを選択してください。</string>
     <string name="subtitle_auto_sync_select_addon_track">自動同期を使用するにはアドオン字幕トラックを選択してください。</string>
     <string name="subtitle_auto_sync_applied">同期を適用: %1$s</string>
     <string name="subtitle_timing_loading">字幕行を読み込み中…</string>
-    <string name="subtitle_timing_no_lines_found">この時点付近で字幕行が見つかりませんでした。</string>
-    <string name="subtitle_timing_press_back_cancel">戻るボタンでキャンセル</string>
-    <string name="subtitle_timing_captured_at">%1$sでキャプチャ</string>
-    <string name="subtitle_timing_capturing">キャプチャ中…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">ヌード</string>

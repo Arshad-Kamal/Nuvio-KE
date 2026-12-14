@@ -115,7 +115,7 @@ internal class GuideCursor {
      * An explicit focus wins over a pending restart (search closing back onto the row it left, Spec 111).
      */
     fun focus(key: String, rows: List<LiveRow>, guide: GuideRows, nowMs: Long): Boolean {
-        val index = rows.indexOfFirst { it.channel.key == key }
+        val index = rows.indexOfKey(key)
         if (index < 0) return false
         restartPending = false
         val slots = guide.row(key)
@@ -149,7 +149,7 @@ internal class GuideCursor {
             if (openKey == null || !focus(openKey, rows, guide, nowMs)) focus(rows.first().channel.key, rows, guide, nowMs)
             return
         }
-        val index = rows.indexOfFirst { it.channel.key == key }
+        val index = rows.indexOfKey(key)
         val shown = if (index >= 0) index else lastIndex.coerceAtMost(rows.lastIndex)
         val shownKey = rows[shown].channel.key
         val m = move
@@ -170,7 +170,7 @@ internal class GuideCursor {
     /** Up/Down ([delta] ±1) or a page (CH ±) keeping the time; false at the list's end. */
     fun step(rows: List<LiveRow>, guide: GuideRows, delta: Int): Boolean {
         val m = move ?: return false
-        val from = rows.indexOfFirst { it.channel.key == key }
+        val from = rows.indexOfKey(key)
         if (from < 0) return false
         val to = (from + delta).coerceIn(0, rows.lastIndex)
         if (to == from) return false
@@ -231,7 +231,7 @@ internal fun LiveTvGuideBand(
             LiveTvPictureHead(tune = tune, channelKey = tune.channel?.key, radius = live.guideBandRadius, modifier = Modifier.fillMaxSize())
         }
         // Read here, not in the screen: a move recomposes the band and the grid only.
-        val row = rows.firstOrNull { it.channel.key == cursor.key } ?: return@Row
+        val row = rows.rowOf(cursor.key) ?: return@Row
         val slot = cursor.slot(guide)
         val move = cursor.move
         val atNow = move == null || LiveTvGuideGrid.atNow(guide.row(row.channel.key), move, nowMs, guide.bounds)
@@ -246,13 +246,13 @@ internal fun LiveTvGuideBand(
             MarqueeEyebrow(
                 text = listOfNotNull(
                     row.number.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.live_tv_channel_number, it) },
-                    row.channel.shownName,
+                    row.shownName,
                     p?.category ?: row.category
                 ).joinToString(FACT_SEPARATOR),
                 accent = { live.accent }
             )
             Text(
-                text = p?.title ?: row.channel.shownName,
+                text = p?.title ?: row.shownName,
                 style = NuvioTheme.textStyles.panelStateTitle,
                 color = NuvioPrimitives.white,
                 maxLines = 1,
@@ -390,14 +390,14 @@ internal fun LiveTvGuide(
     val bounds = guide.bounds
     var focused by remember { mutableStateOf(false) }
     val move = cursor.move
-    val focusIndex = rows.indexOfFirst { it.channel.key == cursor.key }
+    val focusIndex = rows.indexOfKey(cursor.key)
 
     LaunchedEffect(rows, guide) { cursor.sync(rows, guide, nowMs, openKey) }
     // The cursor outlives the grid (an empty result or filter removes it): it never stays "focused".
     DisposableEffect(cursor) { onDispose { cursor.gridFocused = false } }
     // The picture follows the row focus rests on (Q2); moves along a row keep it.
     LaunchedEffect(cursor.key, focused) {
-        if (focused) rows.firstOrNull { it.channel.key == cursor.key }?.let(onRowFocused)
+        if (focused) rows.rowOf(cursor.key)?.let(onRowFocused)
     }
     // Keep the focused row on screen while the grid has focus (a filter change on the pills keeps its top).
     LaunchedEffect(focusIndex, focused) {
@@ -419,10 +419,8 @@ internal fun LiveTvGuide(
 
     val strip = move?.stripStartMs ?: LiveTvGuideGrid.nowStrip(nowMs, bounds)
     val tomorrowStart = localDayStartMs(nowMs, zone, 1)
-    val (todayData, tomorrowData) = remember(rows, guide, tomorrowStart) {
-        val slots = rows.map { guide.row(it.channel.key) }
-        LiveTvGuideGrid.hasData(slots, bounds.startMs, tomorrowStart) to LiveTvGuideGrid.hasData(slots, tomorrowStart, bounds.endMs)
-    }
+    // Worked out with the guide's layout off the main thread; [guide] is the shown rows' (Spec 179 P217).
+    val (todayData, tomorrowData) = remember(guide, tomorrowStart) { guide.dayData(tomorrowStart) }
     val todayChip = remember { FocusRequester() }
     val tomorrowChip = remember { FocusRequester() }
     val onTomorrow = strip >= tomorrowStart
@@ -493,7 +491,7 @@ internal fun LiveTvGuide(
                 onClick = {
                     // The cursor read now, not at composition: a key moved it before this frame.
                     longPress.click {
-                        val row = rows.firstOrNull { it.channel.key == cursor.key } ?: return@click
+                        val row = rows.rowOf(cursor.key) ?: return@click
                         if (LiveTvGuideGrid.okWatches(cursor.slot(guide), nowMs)) onWatch(row)
                     }
                 },
@@ -544,7 +542,7 @@ internal fun LiveTvGuide(
                         }
                         true
                     }
-                    .then(longPress.modifier { rows.firstOrNull { it.channel.key == cursor.key }?.let(onOptions) }),
+                    .then(longPress.modifier { rows.rowOf(cursor.key)?.let(onOptions) }),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(0.dp)),
                 colors = ClickableSurfaceDefaults.colors(
                     containerColor = Color.Transparent,
@@ -760,9 +758,9 @@ private fun GuideRowView(
                 modifier = Modifier.widthIn(min = live.guideNumberWidth)
             )
             val logo = if (compact) live.guideCompactLogoSize else live.guideLogoSize
-            LiveTvChannelTile(channel = row.channel, size = logo, radius = logo / 4)
+            LiveTvChannelTile(channel = row.channel, size = logo, radius = logo / 4, name = row.shownName)
             Text(
-                text = liveTvMarked(row.channel.shownName, mark?.takeIf { !it.onNumber }?.range, markFill),
+                text = liveTvMarked(row.shownName, mark?.takeIf { !it.onNumber }?.range, markFill),
                 style = NuvioTheme.textStyles.cardLabel,
                 color = if (channelFocused) black else white,
                 maxLines = 1,

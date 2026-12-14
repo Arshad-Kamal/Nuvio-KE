@@ -31,7 +31,9 @@ import com.nuvio.tv.ui.components.CompactPanel
 import com.nuvio.tv.ui.components.PanelEyebrowText
 import com.nuvio.tv.ui.components.PanelRule
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.core.player.UsenetLiveStats
 import java.io.File
+import java.util.Locale
 
 /** Quality judgement for a stats row, drawn as the value's colour. NONE = informational. */
 enum class StatsDot { NONE, GOOD, WARN, BAD }
@@ -64,6 +66,7 @@ enum class StatsGroup(val header: String, val column: Int) {
     AUDIO("Audio", 1),
     NETWORK("Network", 1),
     P2P("P2P", 1),
+    USENET("Usenet", 1),
     SYSTEM("System", 1)
 }
 
@@ -100,12 +103,84 @@ internal fun buildStatsSections(rows: List<StatsRow>): List<StatsSection> {
 }
 
 /**
+ * Spec 163 U5 (mockup v1, D34): the Usenet section for the engine's live counters. Servers = the busiest main server's
+ * host, the rest counted ("+ N backup", "+ N"); Articles = completion and fetched (green) or missing (amber), red once the
+ * engine gave up; First byte = the busiest server's, amber from [PlaybackStatsThresholds.USENET_TTFB_WARN_MS] (NM's line);
+ * Errors only when any or failed: the failing server (amber) or the failure in short words (red). Rows with no data yet
+ * are left out.
+ */
+internal fun usenetStatsRows(stats: UsenetLiveStats): List<StatsRow> {
+    val servers = stats.servers
+    if (servers.isEmpty()) return emptyList()
+    val failed = stats.streamFailure != null
+    val rows = mutableListOf<StatsRow>()
+    val busiest = servers.filterNot { it.backup }.maxByOrNull { it.bytes } ?: servers.maxBy { it.bytes }
+    val backups = servers.count { it !== busiest && it.backup }
+    val others = servers.count { it !== busiest && !it.backup }
+    rows += StatsRow(
+        "Servers",
+        buildString {
+            append(busiest.host)
+            if (others > 0) append(" + ").append(others)
+            if (backups > 0) append(" + ").append(backups).append(" backup")
+        },
+        group = StatsGroup.USENET
+    )
+    val articles = servers.sumOf { it.articles }
+    val missing = servers.sumOf { it.missing }
+    if (articles > 0 || missing > 0) {
+        val value = if (missing == 0L) {
+            String.format(Locale.US, "100%% · %,d fetched", articles)
+        } else {
+            // Floored, so a missing article never reads as 100%.
+            val permille = (articles * 1000L) / (articles + missing)
+            String.format(Locale.US, "%d.%d%% · %,d missing", permille / 10, permille % 10, missing)
+        }
+        val dot = when {
+            failed -> StatsDot.BAD
+            missing > 0 -> StatsDot.WARN
+            else -> StatsDot.GOOD
+        }
+        rows += StatsRow("Articles", value, dot, group = StatsGroup.USENET)
+    }
+    (busiest.ttfbMs ?: servers.firstNotNullOfOrNull { it.ttfbMs })?.let { ttfb ->
+        val dot = if (ttfb >= PlaybackStatsThresholds.USENET_TTFB_WARN_MS) StatsDot.WARN else StatsDot.NONE
+        rows += StatsRow("First byte", "$ttfb ms", dot, group = StatsGroup.USENET)
+    }
+    val errors = servers.sumOf { it.errors }
+    if (errors > 0 || failed) {
+        val value = stats.streamFailure?.let { "$errors · ${usenetFailureWords(it)}" }
+            ?: "$errors · ${servers.maxBy { it.errors }.host}"
+        rows += StatsRow("Errors", value, if (failed) StatsDot.BAD else StatsDot.WARN, group = StatsGroup.USENET)
+    }
+    return rows
+}
+
+/** One poll of the engine's counters and the session URL it was for (the panel drops it after a switch). */
+data class UsenetStatsSample(val url: String, val stats: UsenetLiveStats) {
+    override fun toString(): String = "UsenetStatsSample(servers=${stats.servers.size})"
+}
+
+/** The engine's failure kind (`stream_failure.go`) in the panel's short words; an unknown kind as the engine sent it. */
+internal fun usenetFailureWords(kind: String): String = when (kind) {
+    "missing-article" -> "articles missing"
+    "hole-limit" -> "too many missing"
+    "invalid-article" -> "damaged articles"
+    "provider-authentication" -> "sign-in refused"
+    "provider-quota" -> "quota reached"
+    "blank-content" -> "empty release"
+    else -> kind
+}
+
+/**
  * All quality thresholds behind the panel's health colours in one place so retuning
  * is a one-line patch. Recency-windowed judgements (dropped frames, underruns, stalls)
  * turn red only when the counter increased within RECENT_EVENT_WINDOW_MS.
  */
 internal object PlaybackStatsThresholds {
     const val RECENT_EVENT_WINDOW_MS = 30_000L
+    /** Spec 163 U5: a news server's first byte from here on is slow (NM `SLOW_TTFB_MS`). */
+    const val USENET_TTFB_WARN_MS = 300L
     // Tuned for high-bitrate remuxes, where the loader cannot get 20 s ahead during
     // dense action even on an adequate link (the scene's instantaneous demand meets or
     // beats delivered rate), so the old 20/5 pair sat amber through most of such a film

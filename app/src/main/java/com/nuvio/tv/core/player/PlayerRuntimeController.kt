@@ -77,6 +77,8 @@ class PlayerRuntimeController(
     internal val audioDelayRouteDataStore: AudioDelayRouteDataStore,
     internal val torrentService: TorrentService,
     internal val torrentSettings: com.nuvio.tv.core.torrent.TorrentSettings,
+    /** Spec 163 U3c: built-in Usenet releases (`usenet://` targets); builds nothing until one opens. */
+    internal val usenetPlayback: UsenetPlayback,
     internal val streamBadgePresentation: com.nuvio.tv.core.streams.StreamBadgePresentation,
     internal val tvRecommendationManager: com.nuvio.tv.core.recommendations.TvRecommendationManager,
     internal val watchCountDataStore: com.nuvio.tv.data.local.WatchCountDataStore,
@@ -131,7 +133,13 @@ class PlayerRuntimeController(
             val id: String,
             val url: String,
             val language: String,
-            val addonName: String
+            val addonName: String,
+            /**
+             * The label the add-on gave the subtitle. Some add-ons mark forced or SDH only here, and
+             * the remembered pick's variant is read from it (A9 Y2-7); null for a choice stored
+             * before this field existed.
+             */
+            val label: String? = null
         ) : RememberedSubtitleSelection()
     }
 
@@ -229,6 +237,8 @@ class PlayerRuntimeController(
     internal var runtimeMismatchChecked: Boolean = false
     /** Spec 35: this stream started from a saved position > 0 (a resume), so it never warns. */
     internal var resumePositionApplied: Boolean = false
+    /** A8 Y1-5: the saved resume this build began at (0 for a carried position), judged at READY ([PlayerStartPosition.pastTheEnd]). */
+    internal var resumeStartToCheck: Long = 0L
     /**
      * Spec 57 D2: while non-null, the player decodes from 0 to prime the video decoder and seeks here after
      * the prime frame (PlayerStartPosition.shouldPrimeFromZero). Read through exoCarryPositionMs; a user seek
@@ -295,6 +305,8 @@ class PlayerRuntimeController(
             persistLastPlaybackDiagnostics(updated)
         }
         releasePlayer(flushPlaybackState = true)
+        // Spec 163 U3c: an open still running must not build a player on a screen that is leaving.
+        releaseUsenetSession()
     }
 
     /**
@@ -323,6 +335,7 @@ class PlayerRuntimeController(
             currentStreamInfoHash = navigationArgs.infoHash,
             currentStreamFileIdx = navigationArgs.fileIdx,
             currentStreamAddonName = navigationArgs.addonName,
+            currentStreamUsenetHandle = usenetHandleOf(navigationArgs.streamUrl),
             releaseYear = year,
             runtimeMinutes = navigationArgs.runtimeMinutes?.takeIf { it > 0 },
             contentType = contentType,
@@ -445,6 +458,8 @@ class PlayerRuntimeController(
     internal var lastKnownDuration: Long = 0L
 
     internal var playbackStartedForParentalGuide = false
+    // Volatile: the load-error policy reads it on the loader thread (A8 Y1-11, beforeFirstFrame).
+    @Volatile
     internal var hasRenderedFirstFrame = false
     // Spec 61 Q2: the Exo progress tick forced a natural end for a position past the duration.
     internal var exoEndOverrunHandled = false
@@ -703,8 +718,8 @@ class PlayerRuntimeController(
     // stream's start-hold; incremented at every per-stream AFR reset.
     @Volatile internal var afrTrackGeneration: Int = 0
     internal var afrModeAppliedPreStart: Boolean = false
-    // C-2: the raw fps of a provisional seed applied by the cache preflight from
-    // prewarm head bytes, or 0f. The track-format path validates the real
+    // C-2: the raw fps the cache preflight applied, from prewarm head bytes or a
+    // saved (filename-keyed) rate (A8 Y2-3), or 0f. The track-format path validates the real
     // reported rate against this and corrects on mismatch. Reset per stream.
     internal var afrSeededRateRaw: Float = 0f
     // nt6 fix B: hard cap on total automatic recoveries per stream URL, across
@@ -839,6 +854,23 @@ class PlayerRuntimeController(
      * via isP2pPermitted); TorrentService.startStream enforces the consent itself.
      */
     internal var p2pEnabled: Boolean = false
+    /** Spec 163 U3c: the release playing (or opening) when it is a built-in Usenet one; null otherwise. */
+    internal var currentUsenetHandle: String? = usenetHandleOf(initialStreamUrl)
+    /** The engine session URL this player opened last and has not released (a capability: never logged or saved). */
+    internal var usenetSessionUrl: String? = null
+        set(value) {
+            field = value
+            // Spec 163 U5 (H1/H2): the engine URL skips the chunk session and reads with the engine's timeout.
+            mediaSourceFactory.engineStreamUrl = value
+        }
+    /** The open of [currentUsenetHandle] for a start, a committed switch or a return to the app (PlayerRuntimeControllerUsenet). */
+    internal var usenetStreamJob: Job? = null
+    /** A Sources/Episodes panel pick's open, run before its switch (a failed open leaves the old source playing). */
+    internal var usenetResolveJob: Job? = null
+    /** Which panel [usenetResolveJob]'s pick came from (its loading flag). */
+    internal var usenetResolveFromEpisodePanel: Boolean = false
+    /** The session [usenetResolveJob] opened, handed to the switch it starts ([takeUsenetSessionFor]). */
+    internal var resolvedUsenetSession: UsenetSession? = null
     internal var currentInfoHash: String? = navigationArgs.infoHash
     internal var currentFileIdx: Int? = navigationArgs.fileIdx
     internal var currentTorrentSources: List<String>? =
@@ -912,6 +944,7 @@ class PlayerRuntimeController(
         observeStreamLimit()
         observePreferredSource()
         observePlaybackErrorsForReports()
+        mediaSourceFactory.loadErrorHandlingPolicy.beforeFirstFrame = { !hasRenderedFirstFrame }
     }
 
     /**
@@ -959,6 +992,7 @@ class PlayerRuntimeController(
         releasePlayer(flushPlaybackState = true)
         stopTorrentStream()
         shutdownTorrServerAfterSession(torrentSession, torrentService)
+        releaseUsenetSession()
         mediaSourceFactory.shutdown()
         sourceChipErrorDismissJob?.cancel()
         sourceStreamsScope?.cancel()

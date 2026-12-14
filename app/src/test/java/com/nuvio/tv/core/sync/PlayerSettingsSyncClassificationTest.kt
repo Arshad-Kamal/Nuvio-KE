@@ -27,6 +27,7 @@ class PlayerSettingsSyncClassificationTest {
     private val syncedPlayerKeys = setOf(
         "addon_subtitles_enabled",
         "auto_skip_segment_types",
+        "confirm_exit_player",
         "loading_overlay_enabled",
         "next_episode_threshold_minutes_before_end",
         "next_episode_threshold_minutes_before_end_v2",
@@ -34,6 +35,8 @@ class PlayerSettingsSyncClassificationTest {
         "next_episode_threshold_percent",
         "next_episode_threshold_percent_v2",
         "osd_clock_enabled",
+        "osd_controls_layout",
+        "osd_title_logo",
         "parental_guide_enabled",
         "pause_overlay_enabled",
         "preferred_audio_language",

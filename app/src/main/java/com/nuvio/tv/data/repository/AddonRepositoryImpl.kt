@@ -2,6 +2,7 @@ package com.nuvio.tv.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.nuvio.tv.core.logging.withoutRequestSecrets
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.util.addonUrlMatchKey
 import com.nuvio.tv.core.util.canonicalizeAddonUrl
@@ -36,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.sync.AddonSyncService
 import com.nuvio.tv.core.network.tls.AddonCertPinKeeper
+import com.nuvio.tv.core.network.tls.addonServerOf
 import com.nuvio.tv.data.local.decodeManifestCache
 import com.nuvio.tv.data.local.encodeManifestCache
 import java.util.concurrent.CopyOnWriteArrayList
@@ -125,7 +127,7 @@ class AddonRepositoryImpl(
         syncJob = syncScope.launch {
             delay(500)
             val result = addonSyncService.pushToRemote(profileId)
-            Log.d(TAG, "triggerRemoteSync: push result=${result.isSuccess} ${result.exceptionOrNull()?.message ?: ""}")
+            Log.d(TAG, "triggerRemoteSync: push result=${result.isSuccess} ${result.exceptionOrNull()?.message?.withoutRequestSecrets() ?: ""}")
         }
     }
 
@@ -554,7 +556,7 @@ class AddonRepositoryImpl(
         val canonical = canonicalizeUrl(url)
         // name stays the URL-derived fallback (no manifest name is known), so a rename panel on
         // this row never mistakes the user's name for the addon's own.
-        val fallbackName = canonical.substringBefore("?").substringAfterLast("/").ifBlank { canonical }
+        val fallbackName = addonPlaceholderName(canonical)
         val displayName = (userSetNames[canonical] ?: userSetNames[url])?.takeIf { it.isNotBlank() }
             ?: fallbackName
         return Addon(
@@ -658,3 +660,7 @@ class AddonRepositoryImpl(
             timestamp = incoming.timestamp
         ) != incoming
 }
+
+/** The host only: the path and query of an add-on address often hold the user's own configuration. */
+internal fun addonPlaceholderName(url: String): String =
+    addonServerOf(url)?.host?.ifBlank { null } ?: "Add-on"

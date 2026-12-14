@@ -86,8 +86,9 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
             val key = streamCacheKey
             // As persistSelectedStreamForReuse/persistTorrentStreamForReuse: written whatever
             // "Reuse last link" says (Spec 86 R12; the Last played markers read it). A stream the
-            // runtime guard rejected while this hash ran stays forgotten (Spec 42 P2).
-            if (key != null && !failedReleases.isExcludedUrl(hashedStreamUrl)) {
+            // runtime guard rejected while this hash ran stays forgotten (Spec 42 P2). A Usenet session URL is never
+            // saved (Spec 163 D26: a capability, gone with the session).
+            if (key != null && currentUsenetHandle == null && !failedReleases.isExcludedUrl(hashedStreamUrl)) {
                 val state = _uiState.value
                 val torrentInfoHash = currentInfoHash
                 if (isTorrentStream && torrentInfoHash != null) {
@@ -442,6 +443,9 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
                     showLoadingOverlay = shouldShowOverlay,
                     pauseOverlayEnabled = settings.pauseOverlayEnabled,
                     osdClockEnabled = settings.osdClockEnabled,
+                    osdControlsLayout = settings.osdControlsLayout,
+                    osdTitleLogo = settings.osdTitleLogo,
+                    confirmExitPlayer = settings.confirmExitPlayer,
                     internalPlayerEngine = resolvedInternalPlayerEngine,
                     frameRateMatchingMode = settings.frameRateMatchingMode,
                     tunnelingEnabled = settings.effectiveTunnelingEnabled &&
@@ -613,7 +617,7 @@ internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode:
 
         progress?.let { saved ->
 
-            if (saved.isInProgress()) {
+            if (saved.canResume()) {
                 pendingResumeProgress = saved
                 if (isUsingMpvEngine()) {
                     _uiState.update { it.copy(pendingSeekPosition = null) }
@@ -653,7 +657,7 @@ internal suspend fun PlayerRuntimeController.loadSavedProgressSuspend(season: In
     }
 
     progress?.let { saved ->
-        if (saved.isInProgress()) {
+        if (saved.canResume()) {
             pendingResumeProgress = saved
             Log.d(
                 PlayerRuntimeController.TAG,
@@ -760,12 +764,15 @@ internal fun PlayerRuntimeController.tryApplyPendingResumeProgress(player: Playe
         return
     }
     val duration = player.duration
-    val target = rewindSavedStart(
-        when {
-            duration > 0L -> saved.resolveResumePosition(duration)
-            saved.position > 0L -> saved.position
-            else -> 0L
-        }
+    val target = PlayerStartPosition.withinTheFile(
+        rewindSavedStart(
+            when {
+                duration > 0L -> saved.resolveResumePosition(duration)
+                saved.position > 0L -> saved.position
+                else -> 0L
+            }
+        ),
+        duration
     )
 
     if (target > 0L) {

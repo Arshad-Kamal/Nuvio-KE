@@ -30,11 +30,12 @@ object StreamAutoPlaySelector {
      * Whether auto-play may pick [stream]: the rule the Stream screen's press opens by
      * (`StreamPlaybackInfo.hasTarget`, Spec 84 S2; Spec 86 R8): a url, or a torrent with its info
      * hash (a magnet or `torrent:` link with no readable hash opens nothing). External links (error
-     * pages, web links) never auto-play.
+     * pages, web links) never auto-play. A built-in Usenet row opens its release target (Spec 163 U3c).
      */
     private fun isPlayable(stream: Stream): Boolean {
         if (stream.isExternal()) return false
-        return stream.getStreamUrl() != null || (stream.isTorrent() && stream.getEffectiveInfoHash() != null)
+        return stream.getStreamUrl() != null || stream.usenet != null ||
+            (stream.isTorrent() && stream.getEffectiveInfoHash() != null)
     }
 
     fun selectAutoPlayStream(

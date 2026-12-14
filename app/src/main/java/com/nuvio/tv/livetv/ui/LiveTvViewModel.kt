@@ -12,6 +12,7 @@ import com.nuvio.tv.livetv.data.GuideShift
 import com.nuvio.tv.livetv.data.HiddenChannelStore
 import com.nuvio.tv.livetv.data.LiveTvUserState
 import com.nuvio.tv.livetv.data.LiveTvUserStore
+import com.nuvio.tv.livetv.data.localDayStartMs
 import com.nuvio.tv.livetv.model.Channel
 import com.nuvio.tv.livetv.model.EpgOverride
 import com.nuvio.tv.livetv.model.EpgRef
@@ -194,6 +195,10 @@ class LiveTvViewModel internal constructor(
 
     private var previewJob: Job? = null
 
+    // Spec 161 D1: a full-screen zap run's pending tune, the [previewJob] it set while that job is still it; any
+    // other tune, focus or cancel of [previewJob] ends the run.
+    private var zapRest: Job? = null
+
     // Spec 111 D14: until the first tune, a resting focus tunes even with Preview on focus off, so Off opens
     // on the row the screen first rests on, as On does. A first focus that cannot tune (a lost row, the pill
     // of an empty filter, a rest cut short) passes it on to the next rest that can, as On's first tune
@@ -368,49 +373,44 @@ class LiveTvViewModel internal constructor(
         Selection(filter, browse, view, listed?.let { (lineup, lists) -> LiveTvModel.pickers(lineup, browse, lists) })
     }
 
-    // The grid's layout and what it was made from: laid out again only when one of them changes, not
-    // each minute (bounds move at local midnight). Written by uiState's derivation, which runs one
-    // emission at a time, and cleared after an unload (Spec 146: it holds the guides and channels).
-    private data class GuideInputs(
-        val channels: List<Channel>,
+    // The grid's layout inputs: made again only when one of them changes, not each minute (bounds move at
+    // local midnight) or on a Guide <-> Compact switch or favorite toggle.
+    private class GuideInputs(
+        val channels: ShownChannels,
         val refs: Map<String, EpgRef>,
         val guides: Map<String, EpgSnapshot>,
         val bounds: GuideBounds
-    )
-    @Volatile
-    private var guideLayout: Pair<GuideInputs, GuideRows>? = null
-
-    // Null in List, which also lets the last layout go.
-    private fun guideRows(
-        view: LiveTvView,
-        channels: List<Channel>,
-        refs: Map<String, EpgRef>,
-        guides: Map<String, EpgSnapshot>,
-        nowMs: Long
-    ): GuideRows? {
-        if (!view.isGrid) {
-            guideLayout = null
-            return null
-        }
-        val inputs = GuideInputs(channels, refs, guides, LiveTvGuideGrid.bounds(nowMs, ZoneId.systemDefault()))
-        guideLayout?.let { (made, rows) -> if (made == inputs) return rows }
-        return LiveTvGuideGrid.rows(channels, refs, guides, inputs.bounds).also { guideLayout = inputs to it }
+    ) {
+        fun sameAs(o: GuideInputs): Boolean =
+            channels.list == o.channels.list && refs == o.refs && guides == o.guides && bounds == o.bounds
     }
 
-    val uiState: StateFlow<LiveTvUiState> = combine(
+    /**
+     * What uiState shows apart from the minute (Spec 179 P207): derived when an input changes, never on the tick,
+     * which only dates [rows] (a [LiveRows] derives the rows read) and checks the grid's day bounds.
+     */
+    private class Untimed(
+        val state: LiveTvUiState,
+        val rows: LiveRows.Base? = null,
+        val refs: Map<String, EpgRef> = emptyMap(),
+        val guides: Map<String, EpgSnapshot> = emptyMap()
+    )
+
+    private val untimed: Flow<Untimed> = combine(
         sourceKinds,
         listed,
         refs,
         combine(selection, search, ::Pair),
-        guidesAtMinute
-    ) { kinds, listed, refs, (selection, search), (guides, nowMs) ->
+        guideRepository.guides
+    ) { kinds, listed, refs, (selection, search), guides ->
         val (filter, browse, view, pickers) = selection
         if (listed == null || filter == null) {
-            guideLayout = null
-            LiveTvUiState(
-                loading = true, filter = filter ?: LiveTvFilter.initial, browse = browse, view = view,
-                // Open search stays open (pending) while the stores are read again.
-                search = search?.let { LiveSearch(it.query, emptyList(), pending = true) }
+            Untimed(
+                LiveTvUiState(
+                    loading = true, filter = filter ?: LiveTvFilter.initial, browse = browse, view = view,
+                    // Open search stays open (pending) while the stores are read again.
+                    search = search?.let { LiveSearch(it.query, emptyList(), pending = true) }
+                )
             )
         } else {
             val (lineup, lists) = listed
@@ -418,22 +418,53 @@ class LiveTvViewModel internal constructor(
             // Open search shows its results in rank order instead of the filter's channels.
             val channels = liveSearch?.let { s -> s.hits.map { it.item } } ?: LiveTvModel.filtered(lineup, filter, lists)
             val matched = refs.orEmpty()
-            LiveTvUiState(
-                loading = false,
-                hasChannelSources = kinds.hasChannels,
-                filter = filter,
-                counts = LiveTvModel.counts(lists),
-                browse = browse,
-                pickers = pickers,
-                categoryLabels = lineup.categoryLabels,
-                rows = LiveTvModel.rows(
-                    channels, lineup.numbers, matched, guides, nowMs, lists.favoriteKeys, awaitingFirstMatch(refs, kinds.hasGuides)
+            Untimed(
+                LiveTvUiState(
+                    loading = false,
+                    hasChannelSources = kinds.hasChannels,
+                    filter = filter,
+                    counts = LiveTvModel.counts(lists),
+                    browse = browse,
+                    pickers = pickers,
+                    categoryLabels = lineup.categoryLabels,
+                    view = view,
+                    search = liveSearch
                 ),
-                nowMs = nowMs,
-                view = view,
-                guide = guideRows(view, channels, matched, guides, nowMs),
-                search = liveSearch
+                LiveRows.Base(
+                    ShownChannels(channels), lineup.numbers, matched, guides, lists.favoriteKeys,
+                    awaitingFirstMatch(refs, kinds.hasGuides)
+                ),
+                matched,
+                guides
             )
+        }
+    }
+
+    val uiState: StateFlow<LiveTvUiState> = flow {
+        // Confined to this collection so cancelling the pipeline (unload or stop, Spec 146) drops it
+        // without a shared field racing an unload; List view and the loading state also clear it.
+        var guideLayout: Pair<GuideInputs, GuideRows>? = null
+        combine(untimed, minute, ::Pair).collect { (s, nowMs) ->
+            val base = s.rows
+            if (base == null) {
+                guideLayout = null
+                emit(s.state)
+            } else {
+                val guide = if (!s.state.view.isGrid) {
+                    guideLayout = null
+                    null
+                } else {
+                    val zone = ZoneId.systemDefault()
+                    val inputs = GuideInputs(base.channels, s.refs, s.guides, LiveTvGuideGrid.bounds(nowMs, zone))
+                    guideLayout?.takeIf { it.first.sameAs(inputs) }?.second
+                        ?: LiveTvGuideGrid.rows(base.channels, s.refs, s.guides, inputs.bounds).also {
+                            // The day chips' answer, worked out here rather than on the main thread (Spec 179 P217).
+                            it.dayData(localDayStartMs(nowMs, zone, 1))
+                            guideLayout = inputs to it
+                        }
+                }
+                emit(s.state.copy(rows = LiveRows(base, nowMs), nowMs = nowMs, guide = guide))
+            }
         }
     }.flowOn(derive)
         .stateIn(viewModelScope, whileSubscribedUntilUnload, LiveTvUiState())
@@ -474,7 +505,11 @@ class LiveTvViewModel internal constructor(
         val key = open?.key
         val channel = key?.let { lineup?.channel(it) }
         val ref = key?.let { refs?.get(it) }
-        val programmes = ref?.let { guides[it.epgSourceId]?.programmesOf(it.epgChannelId, channel?.guideShiftMs ?: 0L) }
+        val programmes = ref?.let { r ->
+            guides[r.epgSourceId]?.let { guide ->
+                guide.programmesOf(r.epgChannelId, channel?.let { GuideShift.forGuide(it, guide, r.epgChannelId) } ?: 0L)
+            }
+        }
         if (lineup == null || refs == null || channel == null || ref == null || programmes == null) {
             null
         } else {
@@ -503,7 +538,6 @@ class LiveTvViewModel internal constructor(
             sourceManager.unloads.collectLatest {
                 loaded.value = false
                 guidesRead.value = false
-                guideLayout = null
                 val reread = started
                 started = true
                 if (reread) shown.first { it }
@@ -636,17 +670,42 @@ class LiveTvViewModel internal constructor(
      * Up/Down and CH ± in full screen, CH ± in the list, Next channel (Q3, L8-D6): tunes the shown
      * filter's row [step] from the tuned channel, passing over lost channels and channels whose
      * every stream is cooling (D16; a channel that just gave up has its streams recorded as
-     * failed). Returns the tuned key; null when no other channel qualifies.
+     * failed). Returns the zapped-to key; null when no other channel qualifies.
+     * [atRest] (full-screen Up/Down and CH ±, Spec 161 D1): the first press tunes at once; a press within
+     * [PREVIEW_REST_MS] of the last one steps from the banner's channel ([focusedKey]) and only moves it, and the
+     * channel the presses stop on tunes [PREVIEW_REST_MS] after the last, so a quick run tunes its first and last.
      */
-    fun zap(step: Int): String? {
-        val from = player.state.value.channel?.key ?: _focusedKey.value
+    fun zap(step: Int, atRest: Boolean = false): String? {
+        val inRun = atRest && zapRunLive()
+        val from = if (inRun) _focusedKey.value else player.state.value.channel?.key ?: _focusedKey.value
         val now = System.currentTimeMillis()
         val records = health.records.value
         val target = LiveTvModel.zapRow(uiState.value.rows, from, step) {
             it.lost || sourceGone(it) || StreamHealth.allCooling(it.streams, records, now)
-        } ?: return null
-        tuneNow(target.channel)
-        return target.channel.key
+        }?.channel ?: return null
+        if (!inRun && !tuneNow(target)) return null
+        if (!atRest) return target.key
+        _focusedKey.value = target.key
+        previewJob?.cancel()
+        val rest = viewModelScope.launch {
+            delay(PREVIEW_REST_MS)
+            // The lineup's copy (lost may have changed within the rest); already tuned (a run of one press) is a
+            // no-op in tuneNow.
+            if (_focusedKey.value == target.key) channel(target.key)?.let(::tuneNow)
+        }
+        previewJob = rest
+        zapRest = rest
+        return target.key
+    }
+
+    private fun zapRunLive(): Boolean = zapRest?.isActive == true && zapRest === previewJob
+
+    /**
+     * Full screen's OK (list) and Back (leave) during a zap run's rest (Spec 161 D1): the user stopped on the
+     * banner's channel and acted, so it tunes now rather than the list's focus ending the run untuned.
+     */
+    fun settleZap() {
+        if (zapRunLive()) _focusedKey.value?.let(::channel)?.let(::tuneNow)
     }
 
     /** Held Back in full screen: the channel tuned before (any filter). False when there is none (or it is lost). */
@@ -701,6 +760,8 @@ class LiveTvViewModel internal constructor(
     }
 
     fun retry() {
+        // Retry is the playing channel's: a zap run's banner channel goes back to it, untuned (Spec 161 D1).
+        if (zapRunLive()) player.state.value.channel?.key?.let { _focusedKey.value = it }
         previewJob?.cancel()
         player.retry()
     }
@@ -732,7 +793,7 @@ class LiveTvViewModel internal constructor(
         if (player.state.value !is LiveTuneState.Idle) return
         // Before the first tune the key may still be the seeded last-watched channel, which the opening filter
         // need not list (left while loading, D14): only a row the screen shows tunes then.
-        if (openTuneOwed && uiState.value.rows.none { it.channel.key == key }) return
+        if (openTuneOwed && uiState.value.rows.indexOfKey(key) < 0) return
         val channel = lineup.value?.channel(key)?.takeUnless { it.lost } ?: return
         tune(channel)
     }
@@ -775,7 +836,9 @@ class LiveTvViewModel internal constructor(
             current = current,
             pickedNone = channelRepository.overrides.value[key]?.let { it.ref == null } == true,
             currentNow = current?.let {
-                guides[it.epgSourceId]?.nowNext(it.epgChannelId, nowMs, channel.guideShiftMs)?.first?.title
+                guides[it.epgSourceId]?.let { guide ->
+                    guide.nowNext(it.epgChannelId, nowMs, GuideShift.forGuide(channel, guide, it.epgChannelId)).first?.title
+                }
             },
             guides = epgSources.size,
             candidates = GuideCandidates.rank(channel, epgSources, current, nowMs),

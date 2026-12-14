@@ -3,6 +3,7 @@ package com.nuvio.tv.core.sync
 import android.util.Log
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.auth.withJwtRefreshRetry
+import com.nuvio.tv.core.logging.forLog
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.WatchedItemsPreferences
 import com.nuvio.tv.data.remote.supabase.SupabaseWatchedItem
@@ -101,7 +102,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to push watched items to remote", e)
+            Log.e(TAG, "Failed to push watched items to remote", e.forLog())
             Result.failure(e)
         }
     }.also { pushHealth.record(SyncDomain.WATCHED_ITEMS, profileId, it) }
@@ -126,7 +127,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to push watched item batch to remote", e)
+            Log.e(TAG, "Failed to push watched item batch to remote", e.forLog())
             Result.failure(e)
         }
     }.also { pushHealth.record(SyncDomain.WATCHED_ITEMS, profileId, it) }
@@ -201,7 +202,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to pull watched items from remote", e)
+            Log.e(TAG, "Failed to pull watched items from remote", e.forLog())
             Result.failure(e)
         }
     }
@@ -233,7 +234,7 @@ class WatchedItemsSyncService @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "syncSnapshotFromRemote: delta cursor unavailable, applying snapshot without initialized cursor for profile $profileId", e)
+                Log.w(TAG, "syncSnapshotFromRemote: delta cursor unavailable, applying snapshot without initialized cursor for profile $profileId", e.forLog())
                 null
             }
             val result = pullSnapshotFromRemote(
@@ -248,7 +249,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to pull watched items snapshot from remote", e)
+            Log.e(TAG, "Failed to pull watched items snapshot from remote", e.forLog())
             Result.failure(e)
         }
     }
@@ -272,7 +273,7 @@ class WatchedItemsSyncService @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "syncDeltaFromRemote: delta cursor unavailable, falling back to snapshot for profile $profileId", e)
+                    Log.w(TAG, "syncDeltaFromRemote: delta cursor unavailable, falling back to snapshot for profile $profileId", e.forLog())
                     val fallbackResult = pullSnapshotFromRemote(profileId, resetDeltaState = true, pushWatermarkMs = pushWatermarkMs)
                     return Result.success(fallbackResult)
                 }
@@ -294,7 +295,7 @@ class WatchedItemsSyncService @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "syncDeltaFromRemote: watched items delta pull unavailable, falling back to snapshot for profile $profileId", e)
+                    Log.w(TAG, "syncDeltaFromRemote: watched items delta pull unavailable, falling back to snapshot for profile $profileId", e.forLog())
                     val fallbackResult = pullSnapshotFromRemote(profileId, resetDeltaState = true, pushWatermarkMs = pushWatermarkMs)
                     return Result.success(fallbackResult)
                 }
@@ -345,7 +346,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to pull watched items delta from remote", e)
+            Log.e(TAG, "Failed to pull watched items delta from remote", e.forLog())
             Result.failure(e)
         }
     }
@@ -416,7 +417,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to delete watched item from remote", e)
+            Log.e(TAG, "Failed to delete watched item from remote", e.forLog())
             Result.failure(e)
         }
     }.also { pushHealth.record(SyncDomain.WATCHED_ITEMS, profileId, it) }
@@ -451,7 +452,7 @@ class WatchedItemsSyncService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to batch delete watched items from remote", e)
+            Log.e(TAG, "Failed to batch delete watched items from remote", e.forLog())
             Result.failure(e)
         }
     }.also { pushHealth.record(SyncDomain.WATCHED_ITEMS, profileId, it) }

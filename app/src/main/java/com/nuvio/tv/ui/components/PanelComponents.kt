@@ -55,12 +55,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -455,6 +456,8 @@ private const val DISABLED_ROW_ALPHA = 0.45f
  * limit ([canDecrease]/[canIncrease] false) dims alone and leaves focus. The caller owns the focus
  * graph ([minusLeft]/[plusLeft], [up]/[down]; `FocusRequester.Default` = default search). Hold: [onDecreaseHold]/
  * [onIncreaseHold] tick while OK is held (see [runHoldRepeat]); the pair shares one [HoldState].
+ * Spec 172 S3: [decreaseIcon]/[increaseIcon] swap the -/+ (the Font row's ‹ ›), [valueStyle] and
+ * [valueMinWidth]/[valueMaxWidth] the value's look (past the max it ends in an ellipsis); [secondary] = a sub-line of the row above (see [PanelAdjustRow]).
  */
 @Composable
 internal fun PanelStepperRow(
@@ -475,7 +478,14 @@ internal fun PanelStepperRow(
     down: FocusRequester = FocusRequester.Default,
     onDecreaseHold: ((heldMs: Long) -> Unit)? = null,
     onIncreaseHold: ((heldMs: Long) -> Unit)? = null,
-    onHoldEnd: () -> Unit = {}
+    onHoldEnd: () -> Unit = {},
+    decreaseIcon: ImageVector = Icons.Default.Remove,
+    increaseIcon: ImageVector = Icons.Default.Add,
+    valueStyle: TextStyle = NuvioTheme.textStyles.osdTime,
+    valueMinWidth: Dp = NuvioTheme.marquee.playerPanel.valueMinWidth,
+    valueMaxWidth: Dp = Dp.Unspecified,
+    secondary: Boolean = false,
+    below: (@Composable () -> Unit)? = null
 ) {
     val tokens = NuvioTheme.marquee.playerPanel
     // Shared by the pair: a hold that hands focus over at the limit ends with its key-up on
@@ -483,9 +493,9 @@ internal fun PanelStepperRow(
     val holdState = remember { HoldState() }
     val minusEnabled = enabled && canDecrease
     val plusEnabled = enabled && canIncrease
-    PanelAdjustRow(label = label, modifier = modifier, helper = helper) {
+    PanelAdjustRow(label = label, modifier = modifier, helper = helper, below = below, secondary = secondary) {
         PanelStepperButton(
-            icon = Icons.Default.Remove,
+            icon = decreaseIcon,
             enabled = minusEnabled,
             focusRequester = minusFocusRequester,
             left = minusLeft,
@@ -501,17 +511,18 @@ internal fun PanelStepperRow(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Text(
                 text = value,
-                style = NuvioTheme.textStyles.osdTime,
+                style = valueStyle,
                 color = Color.White,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(min = tokens.valueMinWidth)
+                    .widthIn(min = valueMinWidth, max = valueMaxWidth)
                     .alpha(if (enabled) 1f else tokens.disabledAlpha)
             )
         }
         PanelStepperButton(
-            icon = Icons.Default.Add,
+            icon = increaseIcon,
             enabled = plusEnabled,
             focusRequester = plusFocusRequester,
             left = plusLeft,
@@ -530,7 +541,8 @@ internal fun PanelStepperRow(
  * Adjust row (approved sandbox `u6-player-panels-marquee` stages 5 and 7, `.adj`): [label] then
  * [controls] on one line, an optional [helper] and [below] (a second control line, e.g. the
  * text-edge segments) under it. The controls dim themselves when they do not apply; the label
- * stays.
+ * stays. [secondary] (Spec 172 S3 `.r1` sub-line, the Background row's Opacity): the label in
+ * `onImage3` and no top padding, so the line reads as part of the row above.
  */
 @Composable
 internal fun PanelAdjustRow(
@@ -538,6 +550,7 @@ internal fun PanelAdjustRow(
     modifier: Modifier = Modifier,
     helper: String? = null,
     below: (@Composable () -> Unit)? = null,
+    secondary: Boolean = false,
     controls: @Composable RowScope.() -> Unit
 ) {
     val tokens = NuvioTheme.marquee.playerPanel
@@ -546,7 +559,7 @@ internal fun PanelAdjustRow(
             .fillMaxWidth()
             .padding(
                 start = tokens.adjustPaddingHorizontal,
-                top = tokens.adjustPaddingTop,
+                top = if (secondary) 0.dp else tokens.adjustPaddingTop,
                 end = tokens.adjustPaddingHorizontal,
                 bottom = tokens.adjustPaddingBottom
             )
@@ -558,7 +571,7 @@ internal fun PanelAdjustRow(
             Text(
                 text = label,
                 style = NuvioTheme.textStyles.meta,
-                color = NuvioTheme.marquee.onImage2,
+                color = if (secondary) NuvioTheme.marquee.onImage3 else NuvioTheme.marquee.onImage2,
                 modifier = Modifier.weight(1f)
             )
             controls()
@@ -620,12 +633,13 @@ internal fun PanelSegments(
 
 /**
  * Colour dots (stage 7 `.dots`): one circle per [colors] entry, the one equal to [selectedArgb]
- * ringed. [small] = the 16 dp outline set. Disabled dots dim and leave focus.
+ * ringed (null = none). [small] = the 16 dp outline set. Disabled dots dim and leave focus. A fully transparent
+ * entry is None (Spec 172 S3 `.dot.none`): an empty ring crossed by a slash.
  */
 @Composable
 internal fun PanelColorDots(
     colors: List<Color>,
-    selectedArgb: Int,
+    selectedArgb: Int?,
     onSelect: (argb: Int) -> Unit,
     modifier: Modifier = Modifier,
     small: Boolean = false,
@@ -682,9 +696,22 @@ private fun PanelColorDot(
                     drawCircle(ring, radius = radius + (tokens.dotRingGap + tokens.dotRingWidth).toPx())
                     drawCircle(NuvioPrimitives.black, radius = radius + tokens.dotRingGap.toPx())
                 }
-                drawCircle(color, radius = radius)
-                val edge = 1.dp.toPx()
-                drawCircle(tokens.dotEdge, radius = radius - edge / 2f, style = Stroke(width = edge))
+                if (color.alpha == 0f) {
+                    val stroke = tokens.noneDotStroke.toPx()
+                    drawCircle(tokens.noneDotMark, radius = radius - stroke / 2f, style = Stroke(width = stroke))
+                    // The slash: 0.8 of the diameter through the centre, at 45 degrees (the mockup's 16 of 20 px).
+                    val half = radius * 0.8f * 0.7071f
+                    drawLine(
+                        tokens.noneDotMark,
+                        start = center.copy(x = center.x - half, y = center.y + half),
+                        end = center.copy(x = center.x + half, y = center.y - half),
+                        strokeWidth = tokens.noneDotSlash.toPx()
+                    )
+                } else {
+                    drawCircle(color, radius = radius)
+                    val edge = 1.dp.toPx()
+                    drawCircle(tokens.dotEdge, radius = radius - edge / 2f, style = Stroke(width = edge))
+                }
             }
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(

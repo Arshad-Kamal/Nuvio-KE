@@ -386,7 +386,8 @@ private fun PlayerRuntimeController.captureCurrentSubtitleSelectionForEngineSwit
                         id = addon.id,
                         url = addon.url,
                         language = addon.lang,
-                        addonName = addon.addonName
+                        addonName = addon.addonName,
+                        label = addon.label
                     )
                 }
                 state.selectedAddonSubtitle?.let { selectedAddonFromUi ->
@@ -394,7 +395,8 @@ private fun PlayerRuntimeController.captureCurrentSubtitleSelectionForEngineSwit
                         id = selectedAddonFromUi.id,
                         url = selectedAddonFromUi.url,
                         language = selectedAddonFromUi.lang,
-                        addonName = selectedAddonFromUi.addonName
+                        addonName = selectedAddonFromUi.addonName,
+                        label = selectedAddonFromUi.label
                     )
                 }
             }
@@ -506,7 +508,8 @@ private fun PlayerRuntimeController.captureCurrentSubtitleSelectionForEngineSwit
                         id = addon.id,
                         url = addon.url,
                         language = addon.lang,
-                        addonName = addon.addonName
+                        addonName = addon.addonName,
+                        label = addon.label
                     )
                 }
                 state.selectedAddonSubtitle?.let { selectedAddonFromUi ->
@@ -514,7 +517,8 @@ private fun PlayerRuntimeController.captureCurrentSubtitleSelectionForEngineSwit
                         id = selectedAddonFromUi.id,
                         url = selectedAddonFromUi.url,
                         language = selectedAddonFromUi.lang,
-                        addonName = selectedAddonFromUi.addonName
+                        addonName = selectedAddonFromUi.addonName,
+                        label = selectedAddonFromUi.label
                     )
                 }
             }
@@ -566,7 +570,8 @@ private fun PlayerRuntimeController.captureCurrentSubtitleSelectionForEngineSwit
             id = selectedAddonFromUi.id,
             url = selectedAddonFromUi.url,
             language = selectedAddonFromUi.lang,
-            addonName = selectedAddonFromUi.addonName
+            addonName = selectedAddonFromUi.addonName,
+            label = selectedAddonFromUi.label
         )
     }
 

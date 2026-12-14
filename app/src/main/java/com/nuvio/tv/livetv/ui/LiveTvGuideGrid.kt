@@ -1,5 +1,6 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.livetv.data.GuideShift
 import com.nuvio.tv.livetv.data.localDayStartMs
 import com.nuvio.tv.livetv.model.Channel
 import com.nuvio.tv.livetv.model.EpgRef
@@ -50,14 +51,55 @@ data class GuideMove(val stripStartMs: Long, val focus: GuideFocus)
 data class GuideRow(val guideId: String, val slots: List<GuideSlot>)
 
 /**
- * The grid's rows for the shown filter (Spec 67 G3b): [bounds] and each channel's [layout][LiveTvGuideGrid.layout]
- * by channel key, holding only rows with something to draw; [row] is empty for the rest (no guide).
+ * The grid's rows for the shown filter (Spec 67 G3b): [bounds] and each shown channel's
+ * [layout][LiveTvGuideGrid.layout] by channel key ([layoutOf]: null when it has nothing to draw); [row] is empty
+ * for the rest (no guide). Rows are laid out when first read and the last [MAX_CACHED] kept (Spec 179 P217): the
+ * grid reads the rows on screen, where every shown channel (up to 41k) used to be laid out before the first drew.
+ * [dayData] answers the day chips (Q6) without a layout. Equality is identity: one instance per layout inputs.
  */
-data class GuideRows(val bounds: GuideBounds, private val rows: Map<String, GuideRow>) {
-    fun row(key: String): List<GuideSlot> = rows[key]?.slots.orEmpty()
+class GuideRows(
+    val bounds: GuideBounds,
+    private val layoutOf: (String) -> GuideRow?,
+    private val hasDataIn: (startMs: Long, endMs: Long) -> Boolean
+) {
+    /** Rows already laid out ([rows]' values); tests and small inputs. */
+    constructor(bounds: GuideBounds, rows: Map<String, GuideRow>) : this(
+        bounds, rows::get, { s, e -> LiveTvGuideGrid.hasData(rows.values.map { it.slots }, s, e) }
+    )
+
+    // Access order: the least recently read row goes first. NONE marks a row with nothing to draw.
+    private val cache = object : LinkedHashMap<String, GuideRow>(MAX_CACHED, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, GuideRow>?): Boolean = size > MAX_CACHED
+    }
+
+    private fun cached(key: String): GuideRow? = synchronized(cache) {
+        cache.getOrPut(key) { layoutOf(key) ?: NONE }
+    }.takeUnless { it === NONE }
+
+    fun row(key: String): List<GuideSlot> = cached(key)?.slots.orEmpty()
 
     /** The guide [key]'s row comes from (its guide-end cell names it); null without one. */
-    fun guideId(key: String): String? = rows[key]?.guideId
+    fun guideId(key: String): String? = cached(key)?.guideId
+
+    @Volatile
+    private var days: Pair<Long, Pair<Boolean, Boolean>>? = null
+
+    /**
+     * Whether any shown row has a programme today ([bounds] start to [tomorrowStartMs]) and tomorrow (to the
+     * bounds' end): the day chips (Q6). Kept for the last [tomorrowStartMs]; the view model asks first, off the
+     * main thread.
+     */
+    fun dayData(tomorrowStartMs: Long): Pair<Boolean, Boolean> {
+        days?.let { (at, data) -> if (at == tomorrowStartMs) return data }
+        val data = hasDataIn(bounds.startMs, tomorrowStartMs) to hasDataIn(tomorrowStartMs, bounds.endMs)
+        days = tomorrowStartMs to data
+        return data
+    }
+
+    private companion object {
+        const val MAX_CACHED = 256
+        val NONE = GuideRow("", emptyList())
+    }
 }
 
 /**
@@ -112,23 +154,57 @@ object LiveTvGuideGrid {
     }
 
     /**
-     * Every one of [channels]' rows laid out for [bounds], reading each channel's programmes where the
-     * day schedule does (`EpgSnapshot.programmesOf`, moved by the channel's guide shift).
+     * [channels]' rows laid out for [bounds] as read, each from the channel's programmes where the day schedule
+     * reads them (`EpgSnapshot.programmesOf`, moved by the channel's guide shift). A channel not shown has no row.
      */
     fun rows(
         channels: List<Channel>,
         refs: Map<String, EpgRef>,
         guides: Map<String, EpgSnapshot>,
         bounds: GuideBounds
+    ): GuideRows = rows(ShownChannels(channels), refs, guides, bounds)
+
+    fun rows(
+        channels: ShownChannels,
+        refs: Map<String, EpgRef>,
+        guides: Map<String, EpgSnapshot>,
+        bounds: GuideBounds
     ): GuideRows {
-        val rows = HashMap<String, GuideRow>()
-        for (ch in channels) {
-            val ref = refs[ch.key] ?: continue
-            val programmes = guides[ref.epgSourceId]?.programmesOf(ref.epgChannelId, ch.guideShiftMs) ?: continue
-            layout(programmes, bounds).takeIf { it.isNotEmpty() }?.let { rows[ch.key] = GuideRow(ref.epgSourceId, it) }
+        // The channel's programmes as the grid reads them; null without a guide.
+        fun programmes(ch: Channel): List<EpgProgramme>? {
+            val ref = refs[ch.key] ?: return null
+            val guide = guides[ref.epgSourceId] ?: return null
+            return guide.programmesOf(ref.epgChannelId, GuideShift.forGuide(ch, guide, ref.epgChannelId))
         }
-        return GuideRows(bounds, rows)
+        return GuideRows(
+            bounds,
+            layoutOf = { key ->
+                val ch = channels[key]
+                val laid = ch?.let(::programmes)?.let { layout(it, bounds) }
+                if (laid.isNullOrEmpty()) null else GuideRow(refs.getValue(key).epgSourceId, laid)
+            },
+            hasDataIn = { startMs, endMs ->
+                channels.list.any { ch ->
+                    val ref = refs[ch.key] ?: return@any false
+                    val guide = guides[ref.epgSourceId] ?: return@any false
+                    val list = guide.programmes[ref.epgChannelId] ?: return@any false
+                    val shift = GuideShift.forGuide(ch, guide, ref.epgChannelId)
+                    programmesHaveData(list, startMs - shift, endMs - shift)
+                }
+            }
+        )
     }
+
+    /**
+     * Whether [programmes] laid out ([layout]) would put a slot in [startMs, endMs), a range inside the bounds,
+     * without laying them out: slots cover exactly what the cleaned programmes cover from the bounds' start (a
+     * programme dropped as covered, or pushed past the bounds' end, lies under the slots before it), so one
+     * proper programme that is not "No Data" overlapping the range decides it (Spec 179 P217).
+     */
+    internal fun programmesHaveData(programmes: List<EpgProgramme>, startMs: Long, endMs: Long): Boolean =
+        programmes.any { p ->
+            p.stopMs > p.startMs && p.stopMs > startMs && p.startMs < endMs && !LiveTvSchedule.isNoData(p)
+        }
 
     /** The cells [row] draws in the strip starting at [stripStartMs], at [nowMs] (past dims, airing lighter). */
     fun cells(row: List<GuideSlot>, stripStartMs: Long, nowMs: Long): List<GuideCell> {

@@ -105,8 +105,8 @@ android {
         applicationId = "com.nuvio.tv.ke"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1475
-        versionName = "1.3.0"
+        versionCode = 1518
+        versionName = "1.4.0"
         resValue("string", "app_name", "Nuvio KE")
         // JUnit4 instrumented tests (Spec 55 C5: StripListRowFocusTest); AGP sets no runner by default.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -114,7 +114,6 @@ android {
         buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
         buildConfigField("String", "THEINTRODB_API_URL", "\"${localProperties.getProperty("THEINTRODB_API_URL", "")}\"")
         buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${localProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
-        buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${localProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
         val builtInTmdbKey = if (nuvioPublicBuild) "" else localProperties.getProperty("TMDB_API_KEY", "")
         buildConfigField("String", "TMDB_API_KEY", "\"$builtInTmdbKey\"")
         // Update check feed (Spec 52 P6): the public repo's GitHub Releases; checked only by a build
@@ -195,7 +194,6 @@ android {
             buildConfigField("String", "INTRODB_API_URL", "\"${devProperties.getProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "THEINTRODB_API_URL", "\"${devProperties.getProperty("THEINTRODB_API_URL", "")}\"")
             buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${devProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
-            buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${devProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
             buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", "\"${devProperties.getProperty("AVATAR_PUBLIC_BASE_URL", localProperties.getProperty("AVATAR_PUBLIC_BASE_URL", ""))}\"")
         }
         release {
@@ -221,7 +219,6 @@ android {
             buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "THEINTRODB_API_URL", "\"${localProperties.getProperty("THEINTRODB_API_URL", "")}\"")
             buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${localProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
-            buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${localProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
             buildConfigField("String", "AVATAR_PUBLIC_BASE_URL", "\"${localProperties.getProperty("AVATAR_PUBLIC_BASE_URL", "")}\"")
         }
         create("benchmark") {
@@ -251,6 +248,7 @@ android {
             if (project.hasProperty("nuvio.genAbi")) {
                 include(project.property("nuvio.genAbi") as String)
             } else {
+                // Kept in step with native/usenet/android.gradle.kts, which fetches an engine per split ABI.
                 include("armeabi-v7a", "arm64-v8a")
             }
             isUniversalApk = false
@@ -289,6 +287,8 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.directories.add("src/main/jniLibs")
+            // Spec 163 U1: the pinned Usenet engine, put there by native/usenet/android.gradle.kts (same path).
+            jniLibs.directories.add("build/generated/usenet/jniLibs")
         }
     }
 
@@ -307,6 +307,8 @@ android {
                 "lib/*/libswresample.so",
                 "lib/*/libtorrserver.so"
             )
+            // The Usenet engine is checksum-pinned and already stripped; AGP's strip must not rewrite it.
+            keepDebugSymbols += "**/libnuvio_usenet.so"
         }
     }
 
@@ -315,8 +317,11 @@ android {
     }
 }
 
+// Spec 163 U1: fetches and verifies the pinned Usenet engine for each split ABI before preBuild.
+apply(from = rootProject.file("native/usenet/android.gradle.kts"))
+
 // Spec 109 D26 (Arshad, escalation ef0f692f): unit tests marked LargeHeap (XtreamSourceTest's two 32 MiB+
-// accounts) run in their own test JVM, after the main one and never beside it, each on the default heap: the
+// accounts) run in their own test JVM, after the main one and never beside it, on the default heap: the
 // full suite's one JVM ran out of heap on them. The main task skips them; its finalizer runs them, and a
 // failure there fails the build, so `testFullDebugUnitTest` still gates them.
 val largeHeapCategory = "com.nuvio.tv.livetv.source.LargeHeap"
@@ -329,7 +334,12 @@ val largeHeapTests = tasks.register<Test>("testFullDebugLargeHeapUnitTest") {
     // Every class: a LargeHeap test anywhere runs here, as the main task skips it everywhere.
     useJUnit { includeCategories(largeHeapCategory) }
 }
+// Spec 162 (Arshad, escalation 45e0efa7): the main JVM gets 1 GB, not the default 512 MB. A heap dump at its
+// OutOfMemoryError showed pre-existing tests pinning ~290 MB through MockK's recorded calls (the RAM-helper benchmark's
+// 100k calls, 16 MB font buffers passed to a mocked AssHandler.addFont), so the suite's growth no longer fit.
+// The LargeHeap task keeps the default heap.
 tasks.withType<Test>().matching { it.name == "testFullDebugUnitTest" }.configureEach {
+    maxHeapSize = "1g"
     useJUnit { excludeCategories(largeHeapCategory) }
     finalizedBy(largeHeapTests)
 }
@@ -525,6 +535,7 @@ dependencies {
     // the modified libcore KXmlParser Android's Xml.newPullParser returns; the XMLTV parser's
     // entity guard sits in its own input stream so it holds for both. Spec 34. Test classpath only.
     testImplementation("net.sf.kxml:kxml2:2.3.0")
+    testImplementation("com.ibm.icu:icu4j:78.3")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

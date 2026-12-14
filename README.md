@@ -47,12 +47,20 @@ https://github.com/user-attachments/assets/de75164a-e5c4-408c-b980-94ef0a529095
 - **MDBList:** connect your own MDBList API key (sent from your phone) to sync what you watch, resume across
   devices, use your watchlist as the Library, add titles to your lists, show your lists as Home rows, and see up to
   eight ratings on a title's page.
+- **Simkl:** connect your own Simkl app id; each profile signs in with a code, playback scrobbles, and Simkl can be
+  the Continue watching and Library source.
+- **WeTrakr:** connect your own WeTrakr app id; each profile signs in with a code, and WeTrakr can be the
+  Continue watching and Library source, with scrobbles, ratings, your lists on Home and in the Lists panel, and
+  "More like this".
 
 ## What's gone
 
-- Plugins and scrapers, in-app debrid sign-in and the debrid library, Trakt and Simkl. Their lists still arrive as
-  addon catalogs; MDBList is the one tracker KE syncs with (above).
-- Layout presets, watch party, ambient mode, Jellyfin and Emby, automatic subtitle sync, post-play
+- Plugins and scrapers, in-app debrid sign-in and the debrid library, and Trakt. Trakt lists still arrive as addon
+  catalogs; KE syncs with MDBList, Simkl and WeTrakr instead (above).
+- **Debrid stays in your addons.** KE plays the links your addons return; it never sends a torrent to a debrid
+  account itself. To use a debrid service, set it up inside your addon. A source marked P2P is a plain torrent: it
+  plays only with P2P streaming on, from other people's computers, and auto-play skips it while P2P is off.
+- Layout presets, watch party, ambient mode, Jellyfin and Emby, post-play
   recommendations, Anime Skip, crash reporting, and the IAMF and MPEG-H decoders.
 - Bengali, Croatian and Serbian (Latin). KE has 34 translations; some are only partly done.
 
@@ -99,7 +107,7 @@ GPL-3.0, like the original, with upstream copyright notices kept. Third-party co
 [THIRD_PARTY_NOTICES.md](app/src/main/assets/licenses/THIRD_PARTY_NOTICES.md), which also ships inside the APK. Each
 release attaches the source for the GPL and LGPL libraries the APK carries.
 
-Questions, setup help and release news: [r/nuvioke](https://www.reddit.com/r/nuvioke/).
+Questions, setup help and ideas: [GitHub Discussions](https://github.com/Arshad-Kamal/Nuvio-KE/discussions).
 
 Found a bug? Use the [bug report form](https://github.com/Arshad-Kamal/Nuvio-KE/issues/new/choose);
 [CONTRIBUTING.md](CONTRIBUTING.md) covers what to include and which pull requests I take.

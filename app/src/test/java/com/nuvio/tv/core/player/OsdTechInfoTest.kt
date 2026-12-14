@@ -94,6 +94,30 @@ class OsdTechInfoTest {
     }
 
     @Test
+    fun `base-layer modes assume HDR10 only for a DV or HEVC track without a transfer`() {
+        // Spec 162 S12 (A8 Y4-40): AUTO arms a base-layer mode per playback, so plain AVC lands there too.
+        val avc = MimeTypes.VIDEO_H264
+        assertEquals("HDR10", friendlyVideoHdrType(MimeTypes.VIDEO_H265, null, "HDR10_BASE_LAYER", false))
+        assertEquals("HDR10", friendlyVideoHdrType(MimeTypes.VIDEO_H265, null, "STRIP_DV", false))
+        assertEquals("HDR10", friendlyVideoHdrType(MimeTypes.VIDEO_DOLBY_VISION, null, "STRIP_DV", false))
+        assertNull(friendlyVideoHdrType(avc, null, "HDR10_BASE_LAYER", false))
+        assertNull(friendlyVideoHdrType(avc, null, "STRIP_DV", false))
+        assertEquals("SDR", friendlyVideoHdrType(avc, C.COLOR_TRANSFER_SDR, "STRIP_DV", false))
+    }
+
+    @Test
+    fun `an HDR-capable codec naming no transfer has an unknown dynamic range`() {
+        // Spec 162 S12 (A8 Y2-6): the Stats HDR row says Unknown, not SDR.
+        assertFalse(videoDynamicRangeKnown(MimeTypes.VIDEO_H265, Format.NO_VALUE))
+        assertFalse(videoDynamicRangeKnown(MimeTypes.VIDEO_AV1, Format.NO_VALUE))
+        assertFalse(videoDynamicRangeKnown(MimeTypes.VIDEO_VP9, Format.NO_VALUE))
+        assertTrue(videoDynamicRangeKnown(MimeTypes.VIDEO_H265, C.COLOR_TRANSFER_SDR))
+        assertTrue(videoDynamicRangeKnown(MimeTypes.VIDEO_H264, Format.NO_VALUE))
+        assertTrue(videoDynamicRangeKnown(MimeTypes.VIDEO_DOLBY_VISION, Format.NO_VALUE))
+        assertFalse(videoDynamicRangeKnown("Video/HEVC", Format.NO_VALUE))
+    }
+
+    @Test
     fun `st7 row names the DV profile, the audio output and the matched frame rate before the size`() {
         val badges = osdTechBadges(
             3840, 2160, "Dolby Vision", "TrueHD", 8, 25_125_558_681L,

@@ -104,7 +104,11 @@ private const val MAX_META_GENRES = 2
  * focusable when truncated: OK opens the About sheet), the credit line (+ top award),
  * then the actions: primary (Resume shows the position) + glass Library / Watched (movies) / Rate
  * (Spec 100 S4, [DetailRateControl]) / Trailer / About (opens the About sheet; data-additions-marquee
- * st2, st4).
+ * st2, st4) / Hide (Spec 167 C, [DetailHideControl]: the primary profile only).
+ *
+ * The text stack above keeps `detail.infoWidth` (500 dp); only the action row leaves that column
+ * and may extend to the right TV-safe edge (`NuvioTheme.layout.tvSafeHorizontal` inset on both
+ * sides, Spec 186) so Hide stays reachable when Lists and Trailer are present.
  *
  * Focus: the primary takes focus on entry and on [restorePlayFocusToken]; Up from the actions
  * reaches the description only when it is truncated (else Up is blocked), Up from the
@@ -157,58 +161,65 @@ internal fun DetailInfoColumn(
         if (restorePlayFocusToken > 0) playFocusRequester.requestFocusAfterFrames()
     }
 
+    val safeHorizontal = NuvioTheme.layout.tvSafeHorizontal
+
     Column(
         modifier = modifier
-            .padding(start = NuvioTheme.layout.tvSafeHorizontal, top = detail.infoTop)
-            .width(detail.infoWidth),
+            .fillMaxWidth()
+            .padding(start = safeHorizontal, end = safeHorizontal, top = detail.infoTop),
         verticalArrangement = Arrangement.spacedBy(detail.infoGap)
     ) {
-        // The collection arrives with TMDB's collection fetch (movies, TMDB on): the eyebrow grows then.
-        MarqueeEyebrow(
-            text = titleTypeEyebrow(meta.apiType, isSeries, seasonCount, meta.status, collectionName),
-            accent = accent
-        )
-        MarqueeLogoTitle(
-            title = meta.name,
-            logo = meta.logo,
-            logoHeight = detail.logoMaxHeight,
-            logoMaxWidth = detail.logoMaxWidth,
-            textStyle = NuvioTheme.textStyles.displayHero
-        )
-        val ratings = mdbListRatings.shown
-        DetailMetaLine(
-            meta = meta,
-            showImdbRating = showImdbRating && ratings.isEmpty(),
-            showFullReleaseDate = showFullReleaseDate
-        )
-        if (mdbListRatings.reserved) MdbListRatingsLine(items = ratings)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(detail.sourceLineHeight),
-            contentAlignment = Alignment.CenterStart
+        Column(
+            modifier = Modifier.width(detail.infoWidth),
+            verticalArrangement = Arrangement.spacedBy(detail.infoGap)
         ) {
-            DetailSourceLine(signal = sourceSignal, accent = accent, listsChip = mdbListChip)
-        }
-        if (description != null) {
-            DetailDescription(
-                text = description,
-                truncated = descriptionTruncated,
-                onTruncatedChange = { descriptionTruncated = it },
-                focusRequester = descriptionFocusRequester,
-                downFocusRequester = playFocusRequester,
-                onFocused = onActionFocused,
-                onClick = onShowAbout,
-                maxLines = if (mdbListRatings.reserved) RATINGS_DESCRIPTION_MAX_LINES else detail.descriptionMaxLines
+            // The collection arrives with TMDB's collection fetch (movies, TMDB on): the eyebrow grows then.
+            MarqueeEyebrow(
+                text = titleTypeEyebrow(meta.apiType, isSeries, seasonCount, meta.status, collectionName),
+                accent = accent
+            )
+            MarqueeLogoTitle(
+                title = meta.name,
+                logo = meta.logo,
+                logoHeight = detail.logoMaxHeight,
+                logoMaxWidth = detail.logoMaxWidth,
+                textStyle = NuvioTheme.textStyles.displayHero
+            )
+            val ratings = mdbListRatings.shown
+            DetailMetaLine(
+                meta = meta,
+                showImdbRating = showImdbRating && ratings.isEmpty(),
+                showFullReleaseDate = showFullReleaseDate
+            )
+            if (mdbListRatings.reserved) MdbListRatingsLine(items = ratings)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(detail.sourceLineHeight),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                DetailSourceLine(signal = sourceSignal, accent = accent, listsChip = mdbListChip)
+            }
+            if (description != null) {
+                DetailDescription(
+                    text = description,
+                    truncated = descriptionTruncated,
+                    onTruncatedChange = { descriptionTruncated = it },
+                    focusRequester = descriptionFocusRequester,
+                    downFocusRequester = playFocusRequester,
+                    onFocused = onActionFocused,
+                    onClick = onShowAbout,
+                    maxLines = if (mdbListRatings.reserved) RATINGS_DESCRIPTION_MAX_LINES else detail.descriptionMaxLines
+                )
+            }
+            MarqueeCreditLine(
+                directors = meta.director,
+                writers = meta.writer,
+                isSeries = isSeries,
+                reserveHeight = true,
+                award = topAward(meta.awards)
             )
         }
-        MarqueeCreditLine(
-            directors = meta.director,
-            writers = meta.writer,
-            isSeries = isSeries,
-            reserveHeight = true,
-            award = topAward(meta.awards)
-        )
         Row(
             modifier = Modifier.padding(top = detail.actionsExtraTop),
             verticalAlignment = Alignment.CenterVertically,
@@ -281,6 +292,8 @@ internal fun DetailInfoColumn(
                 onClick = onShowAbout,
                 modifier = Modifier.action()
             )
+            // Spec 167 C: Hide, last, on the primary profile only (D7).
+            DetailHideControl(meta = meta, actionModifier = { it.action() })
         }
     }
 }

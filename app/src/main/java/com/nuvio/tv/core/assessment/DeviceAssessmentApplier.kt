@@ -50,6 +50,8 @@ object DeviceAssessmentApplier {
         SETUP_AGAIN("setup_again"),
         NETWORK_TEST("network_test"),
         DEVICE_ASSESSMENT("device_assessment"),
+        // No longer written (the Settings Shield preset card went in Spec 150); kept so an undo
+        // snapshot it left still decodes, shows its label and undoes.
         SHIELD_PRESET("shield_preset");
 
         companion object {

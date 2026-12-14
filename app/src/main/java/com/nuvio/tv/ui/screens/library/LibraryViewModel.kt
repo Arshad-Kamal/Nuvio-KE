@@ -211,6 +211,12 @@ class LibraryViewModel @Inject constructor(
 
     fun prefetchMetaOnFocus(id: String, type: String) = metaPrefetcher.prefetchOnFocus(id, type)
 
+    /** Spec 170 F1: the title's real landscape backdrop from its cached meta (no network), or null. */
+    fun cachedHeroBackdrop(id: String, type: String): String? = metaPrefetcher.cachedLandscapeBackdrop(id, type)
+
+    /** The same, fetching the meta when it is not cached. */
+    suspend fun heroBackdrop(id: String, type: String): String? = metaPrefetcher.landscapeBackdrop(id, type)
+
     /** Before leaving for Details: Back restores [rowKey], its card [itemIndex] and the shelves' scroll. */
     fun saveFocus(rowKey: String, itemIndex: Int, rowScrollPositions: Map<String, Int>) {
         savedFocusRowKey = rowKey

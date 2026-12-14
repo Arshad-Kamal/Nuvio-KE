@@ -111,14 +111,16 @@ class NuvioExoPlayerPerformanceHelperTest {
         // The real preset's footprint on this tier (200 MB target + 4c/16
         // overhead = 296 MB, unclamped at the 350 MB safe limit; equality with
         // the plan is pinned in ShieldPresetTest) — not a local restatement.
-        // effectiveEstimatedNativeMb is clamped into the safe band by
+        // The effective target is clamped into the safe band by
         // construction, so the SAFE check alone cannot fail: pin that this
         // tier fits the full pinned target without the clamp.
         assertEquals(ShieldPreset.TARGET_BUFFER_MB, ShieldPreset.effectiveTargetMb(safeLimitMb, Int.MAX_VALUE))
         assertEquals(
             MemoryUsageStatus.SAFE,
             MemoryBudget.getUsageStatus(
-                ShieldPreset.effectiveEstimatedNativeMb(safeLimitMb, Int.MAX_VALUE), safeLimitMb, warningLimitMb
+                ShieldPreset.effectiveTargetMb(safeLimitMb, Int.MAX_VALUE) + ShieldPreset.ESTIMATED_PARALLEL_OVERHEAD_MB,
+                safeLimitMb,
+                warningLimitMb
             )
         )
     }

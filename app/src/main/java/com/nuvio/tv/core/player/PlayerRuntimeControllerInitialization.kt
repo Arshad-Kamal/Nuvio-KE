@@ -126,7 +126,7 @@ private fun nuvioFrameRateStrategy(mode: FrameRateMatchingMode): Int =
 // releases (typically <100ms, slow codec flush ~500ms). A genuinely wedged
 // decoder behaves identically either way — release() gives up and the
 // playback thread is abandoned — it just stops holding the UI hostage for an
-// extra 2s first. PLAYER_RELEASE: log lines measure real-world durations.
+// extra 2s first. PLAYER_RELEASE: and PLAYER_TEARDOWN: log lines measure real-world durations.
 internal const val PLAYER_RELEASE_TIMEOUT_MS = 1000L
 private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
@@ -268,7 +268,15 @@ internal fun PlayerRuntimeController.disposeExoPlayerBeforeRebuild(): Boolean {
         runCatching { player.stop() }
         runCatching { player.clearVideoSurface() }
         val releaseStartMs = android.os.SystemClock.elapsedRealtime()
-        runCatching { player.release() }
+        // A8 Y1-6 (ysosrs c113f7eb5): a release that runs out of time reports a TIMEOUT error from inside
+        // release(); it belongs to this player, and the error listener drops it while this is set.
+        val wasReleasing = isReleasingPlayer
+        isReleasingPlayer = true
+        try {
+            runCatching { player.release() }
+        } finally {
+            isReleasingPlayer = wasReleasing
+        }
         val releaseMs = android.os.SystemClock.elapsedRealtime() - releaseStartMs
         Log.i(
             PlayerRuntimeController.TAG,
@@ -527,7 +535,9 @@ internal fun PlayerRuntimeController.initializePlayer(
             resolveCurrentStreamMimeType(url = url)
 
             val afrJob = async {
-                if (effectiveInternalPlayerEngine == InternalPlayerEngine.MVP_PLAYER) {
+                // Spec 163 U5 (H4): the Usenet engine's URL takes the cache-only preflight on mpv too: the network probe
+                // writes a 4 MB head (+ MKV tail) into cacheDir and reads it twice from the engine (NM FrameRateUtils).
+                if (effectiveInternalPlayerEngine == InternalPlayerEngine.MVP_PLAYER && url != usenetSessionUrl) {
                     // MPV has no track-format path; keep the full probing preflight.
                     // 0.8.0 merge: thread the resolved mimeType through so the
                     // probe can route extensionless MP4/MKV URLs correctly
@@ -1194,6 +1204,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                 shouldStripSdhProvider = {
                     currentPlayerSettings.subtitleStyle.stripSdh
                 },
+                outlineWidthLevelProvider = {
+                    currentPlayerSettings.subtitleStyle.exoOutlineWidthLevel()
+                },
                 isBuiltInSubtitleProvider = {
                     _uiState.value.selectedAddonSubtitle == null
                 },
@@ -1420,14 +1433,11 @@ internal fun PlayerRuntimeController.initializePlayer(
             libassPipelineSwitchInFlight = false
 
             _exoPlayer?.apply {
-                // On Android TV, disable audio focus handling: focus-driven ducking applies
-                // a software volume multiplier, which can't be applied to a compressed
-                // bitstream, so ExoPlayer drops passthrough (Atmos/TrueHD/DTS-HD) to PCM.
-                // Keep focus handling on phones/tablets, where ducking/pausing for calls
-                // and other apps' audio matters. Matches the upstream PR guard.
-                val handleAudioFocus = !context.packageManager
-                    .hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
-                setAudioAttributes(movieAudioAttributes, handleAudioFocus)
+                // Audio focus handling stays off (A8 Y2-1, ysosrs fc879c6da): focus-driven ducking
+                // applies a software volume multiplier, which can't be applied to a compressed
+                // bitstream, so ExoPlayer would drop passthrough (Atmos/TrueHD/DTS-HD) to PCM.
+                // Lifecycle pause/resume never turn it on (PlayerRuntimeControllerMpv).
+                setAudioAttributes(movieAudioAttributes, false)
                 setPlaybackSpeed(_uiState.value.playbackSpeed)
                 if (applyPcmFallbackOnStartup) {
                     pendingAudioPcmFallbackRebuild = false
@@ -1498,9 +1508,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                 if (initialResumePosition > 0L) {
                     setMediaSource(initialMediaSource, initialResumePosition)
                     resumePositionApplied = true
+                    resumeStartToCheck = PlayerStartPosition.savedStartToCheck(carriedOver, initialResumePosition)
                     clearPendingInitialResumePosition()
                     updatePlaybackTimeline(currentPosition = initialResumePosition)
                 } else {
+                    resumeStartToCheck = 0L
                     setMediaSource(initialMediaSource)
                 }
 
@@ -1543,6 +1555,19 @@ internal fun PlayerRuntimeController.initializePlayer(
                         if (isReleasingPlayer) return
                         val playerDuration = duration
                         if (playerDuration > lastKnownDuration) { lastKnownDuration = playerDuration }
+                        if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                            val start = resumeStartToCheck
+                            resumeStartToCheck = 0L
+                            // Ahead of the natural-end check: a start past the end can arrive as ENDED.
+                            if (PlayerStartPosition.pastTheEnd(start, playerDuration)) {
+                                Log.w(PlayerRuntimeController.TAG, "Saved position ${start}ms is past the end (${playerDuration}ms), starting from the beginning")
+                                startPrimeTargetMs = null
+                                // Spec 35: a stream that really starts at 0 may warn about a runtime mismatch.
+                                resumePositionApplied = false
+                                seekTo(0L)
+                                return
+                            }
+                        }
                         val isBuffering = playbackState == Player.STATE_BUFFERING
                         updatePlaybackTimeline(duration = playerDuration.coerceAtLeast(0L))
                         // Only mark playbackEnded for real finishes so PlayerScreen does not
@@ -2597,6 +2622,7 @@ internal fun PlayerRuntimeController.resetLoadingOverlayForNewStream(streamUrl: 
         progress = null
     )
     hasRenderedFirstFrame = false
+    mediaSourceFactory.loadErrorHandlingPolicy.resetRateLimitStreak()
     exoEndOverrunHandled = false
     startPrimeTargetMs = null
     videoNeedsWarmDecoder = false
@@ -2706,6 +2732,8 @@ internal class SubtitleOffsetRenderersFactory(
     private val subtitleDelayUsProvider: () -> Long,
     private val audioDelayUsProvider: () -> Long,
     private val shouldStripSdhProvider: () -> Boolean,
+    /** Spec 172 S4: the Outline width level for text cues ([exoOutlineWidthLevel]); null = no span. */
+    private val outlineWidthLevelProvider: () -> Int? = { null },
     private val isBuiltInSubtitleProvider: () -> Boolean,
     private val isSidecarAddonSubtitleActiveProvider: () -> Boolean = { false },
     private val videoBoundsFractionProvider: () -> RectF?,
@@ -2946,8 +2974,10 @@ internal class SubtitleOffsetRenderersFactory(
         extensionRendererMode: Int,
         out: ArrayList<Renderer>
     ) {
+        // Spec 172 S4: the outline width span goes on last (after merge and SDH filter, which rebuilds text
+        // without spans), as on the sidecar path.
         val normalizingOutput = CueNormalizingTextOutput(
-            delegate = SdhFilteringTextOutput(output, shouldStripSdhProvider),
+            delegate = SdhFilteringTextOutput(OutlineWidthTextOutput(output, outlineWidthLevelProvider), shouldStripSdhProvider),
             isBuiltInSubtitleProvider = isBuiltInSubtitleProvider,
             isSidecarAddonSubtitleActiveProvider = isSidecarAddonSubtitleActiveProvider,
             videoBoundsFractionProvider = videoBoundsFractionProvider

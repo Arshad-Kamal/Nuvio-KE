@@ -17,7 +17,10 @@ class ProgramBuilder @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
 
-    fun buildWatchNextProgram(progress: WatchProgress): WatchNextProgram {
+    fun buildWatchNextProgram(
+        progress: WatchProgress,
+        watchNextType: Int = TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE
+    ): WatchNextProgram {
         val isMovie = progress.contentType == "movie"
         val programType = if (isMovie) {
             TvContractCompat.WatchNextPrograms.TYPE_MOVIE
@@ -27,10 +30,12 @@ class ProgramBuilder @Inject constructor(
 
         val builder = WatchNextProgram.Builder()
             .setType(programType)
-            .setWatchNextType(TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
+            .setWatchNextType(watchNextType)
             .setTitle(progress.name)
             .setLastEngagementTimeUtcMillis(progress.lastWatched)
             .setInternalProviderId(watchNextId(progress.contentId, progress.season, progress.episode))
+            // Spec 160: the rebuild compares this to skip rows whose content has not changed.
+            .setInternalProviderFlag1(watchNextFingerprint(progress, watchNextType))
             .setIntentUri(buildPlayUri(progress))
 
         builder.setPosterArtAspectRatio(TvContractCompat.PreviewPrograms.ASPECT_RATIO_16_9)
@@ -117,6 +122,42 @@ class ProgramBuilder @Inject constructor(
         }
     }
 
+    /**
+     * This app's Watch Next rows by internal provider id. Null when the provider cannot be read, so
+     * a rebuild deletes nothing.
+     */
+    fun readWatchNextRows(): Map<String, WatchNextRowState>? {
+        return try {
+            val rows = HashMap<String, WatchNextRowState>()
+            val cursor = context.contentResolver.query(
+                TvContractCompat.WatchNextPrograms.CONTENT_URI,
+                arrayOf(
+                    TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+                    TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_FLAG1,
+                    TvContractCompat.WatchNextPrograms.COLUMN_BROWSABLE
+                ),
+                null, null, null
+            ) ?: return null
+            cursor.use {
+                val idIdx = it.getColumnIndex(TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID)
+                val flagIdx = it.getColumnIndex(TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_FLAG1)
+                val browsableIdx = it.getColumnIndex(TvContractCompat.WatchNextPrograms.COLUMN_BROWSABLE)
+                if (idIdx < 0) return null
+                while (it.moveToNext()) {
+                    val providerId = it.getString(idIdx) ?: continue
+                    rows[providerId] = WatchNextRowState(
+                        fingerprint = if (flagIdx >= 0 && !it.isNull(flagIdx)) it.getLong(flagIdx) else null,
+                        browsable = browsableIdx < 0 || it.isNull(browsableIdx) || it.getInt(browsableIdx) != 0
+                    )
+                }
+            }
+            rows
+        } catch (e: Exception) {
+            Log.w(TvRecommendationManager.TAG, "readWatchNextRows failed", e)
+            null
+        }
+    }
+
     private fun findWatchNextByInternalId(internalId: String): Long? {
         return try {
             val cursor = context.contentResolver.query(
@@ -177,6 +218,37 @@ class ProgramBuilder @Inject constructor(
 /** Launcher row id: one row per episode (`wn_<id>_s<S>e<E>`), or `wn_<id>` for a movie. */
 internal fun watchNextId(contentId: String, season: Int?, episode: Int?): String =
     if (season != null && episode != null) "wn_${contentId}_s${season}e$episode" else "wn_$contentId"
+
+/**
+ * What a Watch Next row shows, hashed: equal fingerprints mean the row needs no rewrite. Position
+ * counts in 2 s buckets (floor; the per-play skip in [TvRecommendationManager] uses a 2 s distance).
+ * `List.hashCode` is specified by the JDK, so the value is stable across process restarts.
+ */
+internal fun watchNextFingerprint(
+    progress: WatchProgress,
+    watchNextType: Int = TvContractCompat.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE
+): Long = listOf(
+    watchNextType,
+    progress.name,
+    progress.contentType,
+    progress.videoId,
+    progress.poster,
+    progress.backdrop,
+    progress.logo,
+    progress.season,
+    progress.episode,
+    progress.episodeTitle,
+    progress.duration,
+    progress.position / 2_000L,
+    progress.progressPercent,
+    progress.lastWatched
+).hashCode().toLong()
+
+/**
+ * One provider row as a rebuild sees it. [fingerprint] is null for a row written before
+ * fingerprints; [browsable] false = the user removed it from the launcher row.
+ */
+data class WatchNextRowState(val fingerprint: Long?, val browsable: Boolean = true)
 
 /**
  * Rows a removal must drop: with [season] and [episode], only that episode's row plus the

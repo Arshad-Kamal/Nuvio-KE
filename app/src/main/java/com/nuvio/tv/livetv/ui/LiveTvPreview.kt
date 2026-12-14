@@ -396,7 +396,7 @@ internal fun LiveTvInfo(
         ).joinToString(FACT_SEPARATOR)
         if (eyebrow.isNotEmpty()) MarqueeEyebrow(text = eyebrow, accent = { accent })
         Text(
-            text = now?.title ?: row.channel.shownName,
+            text = now?.title ?: row.shownName,
             style = NuvioTheme.textStyles.panelStateTitle,
             color = NuvioPrimitives.white,
             maxLines = 1,
@@ -450,7 +450,7 @@ private fun LiveTvLostInfo(row: LiveRow, nowMs: Long, sourceName: String?, timeF
         val facts = LiveTvModel.facts(row).joinToString(FACT_SEPARATOR)
         if (facts.isNotEmpty()) MarqueeEyebrow(text = facts, accent = { live.accent })
         Text(
-            text = row.channel.shownName,
+            text = row.shownName,
             style = NuvioTheme.textStyles.panelStateTitle,
             color = NuvioPrimitives.white,
             maxLines = 1,

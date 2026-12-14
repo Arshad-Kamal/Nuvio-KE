@@ -3,6 +3,7 @@ package com.nuvio.tv.core.backup
 import android.content.Context
 import android.os.Build
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.builtinsources.UsenetBackupSeal
 import com.nuvio.tv.data.local.ProfileDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -50,15 +51,18 @@ class BackupExporter internal constructor(
     private val clock: Clock,
     private val io: CoroutineDispatcher,
     private val deviceName: String = "",
+    /** Opens the Usenet logins for the PIN box or a copy (Spec 163 B1b); read only when secrets are exported. */
+    private val deviceSealed: DeviceSealedStore? = null,
 ) {
     @Inject
-    constructor(@ApplicationContext context: Context, profileDataStore: ProfileDataStore) : this(
+    constructor(@ApplicationContext context: Context, profileDataStore: ProfileDataStore, usenetSeal: UsenetBackupSeal) : this(
         context.filesDir,
         { name -> context.getSharedPreferences(name, Context.MODE_PRIVATE).all },
         { profileDataStore.profilesList.first().map { BackupProfile(it.id, it.name, it.usesPrimaryAddons) } },
         Clock.System,
         Dispatchers.IO,
         Build.MODEL.orEmpty().take(BackupLimits.MAX_DEVICE_NAME_CHARS),
+        usenetSeal,
     )
 
     private val mutex = Mutex()
@@ -113,7 +117,7 @@ class BackupExporter internal constructor(
                     sealed = pin != null,
                     deviceName = deviceName,
                 )
-                writeBackupFile(target, BackupSnapshot(filesDir, sharedPrefs), header, pin, phoneBound)
+                writeBackupFile(target, BackupSnapshot(filesDir, sharedPrefs, deviceSealed), header, pin, phoneBound)
             }
         }
 }

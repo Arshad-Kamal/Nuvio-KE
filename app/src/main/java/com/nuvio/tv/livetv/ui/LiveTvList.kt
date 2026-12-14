@@ -252,7 +252,8 @@ internal fun LiveTvRow(
                 channel = row.channel,
                 size = live.logoSize,
                 radius = live.logoRadius,
-                modifier = Modifier.alpha(dimAlpha)
+                modifier = Modifier.alpha(dimAlpha),
+                name = row.shownName
             )
             Column(
                 modifier = Modifier
@@ -265,7 +266,7 @@ internal fun LiveTvRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = liveTvMarked(row.channel.shownName, mark?.takeIf { !it.onNumber }?.range, markFill),
+                        text = liveTvMarked(row.shownName, mark?.takeIf { !it.onNumber }?.range, markFill),
                         style = NuvioTheme.textStyles.button,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -462,10 +463,16 @@ private val TILE_COLOURS = listOf(
 
 /**
  * `.lvlogo`: the channel's logo fitted on a white tile, else (none, or it failed) its monogram on
- * a solid colour. [size] x [size], corner [radius].
+ * a solid colour. [size] x [size], corner [radius]. [name]: the channel's shown name (a row passes its own).
  */
 @Composable
-internal fun LiveTvChannelTile(channel: Channel, size: Dp, radius: Dp, modifier: Modifier = Modifier) {
+internal fun LiveTvChannelTile(
+    channel: Channel,
+    size: Dp,
+    radius: Dp,
+    modifier: Modifier = Modifier,
+    name: String = channel.shownName
+) {
     var logoFailed by remember(channel.logo) { mutableStateOf(false) }
     val logo = channel.logo?.takeIf { it.isNotBlank() && !logoFailed }
     val colour = TILE_COLOURS[Math.floorMod(channel.key.hashCode(), TILE_COLOURS.size)]
@@ -479,7 +486,7 @@ internal fun LiveTvChannelTile(channel: Channel, size: Dp, radius: Dp, modifier:
         if (logo != null) {
             AsyncImage(
                 model = logo,
-                contentDescription = channel.shownName,
+                contentDescription = name,
                 onError = { logoFailed = true },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -487,7 +494,7 @@ internal fun LiveTvChannelTile(channel: Channel, size: Dp, radius: Dp, modifier:
                     .padding(size / 10)
             )
         } else {
-            val mono = LiveTvModel.monogram(channel.shownName)
+            val mono = LiveTvModel.monogram(name)
             Text(
                 text = mono,
                 style = NuvioTheme.textStyles.cardLabel.copy(

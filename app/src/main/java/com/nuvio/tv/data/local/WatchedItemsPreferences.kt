@@ -9,6 +9,7 @@ import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.WatchedItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -88,13 +89,16 @@ class WatchedItemsPreferences @Inject constructor(
         Log.d(TAG, "setDeltaState: profile=$profileId cursor=${cursor.coerceAtLeast(0L)} initialized=$initialized")
     }
 
+    private val decodeAll = LastDecoded<Set<String>, List<WatchedItem>> { raw -> raw.mapNotNull(::decodeWatchedItem) }
+
+    // Spec 180 S4: decoded only when the watched set changed (not on a cursor or push-time edit), and
+    // once per change for every collector.
     internal val allItems: Flow<List<WatchedItem>> = profileManager.activeProfileId.flatMapLatest { pid ->
-        factory.get(pid, FEATURE).data.map { preferences ->
-            val raw = preferences[watchedItemsKey] ?: emptySet()
-            raw.mapNotNull { json ->
-                decodeWatchedItem(json)
-            }
-        }.flowOn(Dispatchers.Default)
+        factory.get(pid, FEATURE).data
+            .map { preferences -> preferences[watchedItemsKey] ?: emptySet() }
+            .distinctUntilChanged()
+            .map { raw -> decodeAll(raw) }
+            .flowOn(Dispatchers.Default)
     }
 
     fun isWatched(contentId: String, season: Int? = null, episode: Int? = null): Flow<Boolean> {

@@ -8,7 +8,8 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.sync.HomeCatalogOrdering
 import com.nuvio.tv.data.mdblist.MDBLIST_HOME_ADDON_ID
-import com.nuvio.tv.data.mdblist.MdbListHomeRowsState
+import com.nuvio.tv.data.wetrakr.WETRAKR_HOME_ADDON_ID
+import com.nuvio.tv.data.wetrakr.isWeTrakrHomeRow
 import com.nuvio.tv.data.mdblist.isMdbListHomeRow
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.CatalogDescriptor
@@ -99,9 +100,9 @@ internal fun HomeViewModel.loadDisabledHomeCatalogPreferencePipeline() {
         layoutPreferenceDataStore.disabledHomeCatalogKeys.collectLatest { keys ->
             val newKeys = keys.toSet()
             if (newKeys == disabledHomeCatalogKeys) return@collectLatest
-            // Spec 105 S5b1: hiding or showing an MDBList row loads no addon catalog (outside the load signature).
-            val catalogsChanged = newKeys.filterNot(HomeCatalogOrdering::isMdbListKey).toSet() !=
-                disabledHomeCatalogKeys.filterNot(HomeCatalogOrdering::isMdbListKey).toSet()
+            // Spec 105 S5b1: hiding or showing a tracker list row loads no addon catalog (outside the load signature).
+            val catalogsChanged = newKeys.filterNot(HomeCatalogOrdering::isTrackerListKey).toSet() !=
+                disabledHomeCatalogKeys.filterNot(HomeCatalogOrdering::isTrackerListKey).toSet()
             disabledHomeCatalogKeys = newKeys
             rebuildCatalogOrder(addonsCache)
             if (catalogsChanged && addonsCache.isNotEmpty()) {
@@ -436,35 +437,45 @@ internal fun HomeViewModel.loadCatalogPipeline(
 }
 
 /**
- * Spec 105 S5b1: MdbListHomeRows' rows into [HomeViewModel.catalogsMap] under their order keys (stale ones out). A
- * title already stored keeps its stored (possibly enriched) copy, as a catalog's next page keeps loaded titles. The order
- * is rebuilt when the keys change. Main-only, like the order's other writers.
+ * Spec 105 S5b1 (MDBList), Spec 166 W3e (WeTrakr): one tracker's list rows ([trackerAddonId] = their addon id) into
+ * [HomeViewModel.catalogsMap] under their order keys (that tracker's stale ones out). A title already stored keeps its
+ * stored (possibly enriched) copy, as a catalog's next page keeps loaded titles. The order is rebuilt when the
+ * tracker's [keys] change. Main-only, like the order's other writers.
  */
-internal fun HomeViewModel.applyMdbListRowsPipeline(state: MdbListHomeRowsState) {
+internal fun HomeViewModel.applyTrackerListRowsPipeline(trackerAddonId: String, keys: List<String>, rows: Map<String, CatalogRow>) {
+    val ownKey: (String) -> Boolean = when (trackerAddonId) {
+        MDBLIST_HOME_ADDON_ID -> HomeCatalogOrdering::isMdbListKey
+        WETRAKR_HOME_ADDON_ID -> HomeCatalogOrdering::isWeTrakrListKey
+        else -> error("Not a tracker's Home rows: $trackerAddonId")
+    }
     synchronized(catalogStateLock) {
         catalogsMap.keys
-            .filter { HomeCatalogOrdering.isMdbListKey(it) && it !in state.rows }
+            .filter { ownKey(it) && it !in rows }
             .forEach { removeCatalogRow(it) }
         // A row equal to the one last applied (its titles the same list) is skipped: no remerge of up to 5,000 titles.
-        mdbListAppliedRows.keys.retainAll(state.rows.keys)
-        state.rows.forEach { (key, row) ->
-            if (mdbListAppliedRows[key] == row) return@forEach
-            mdbListAppliedRows[key] = row
+        trackerListAppliedRows.keys.removeAll { ownKey(it) && it !in rows }
+        rows.forEach { (key, row) ->
+            if (trackerListAppliedRows[key] == row) return@forEach
+            trackerListAppliedRows[key] = row
             val stored = catalogsMap[key]?.items?.associateBy { it.apiType to it.id }.orEmpty()
             replaceCatalogRow(key, row.copy(items = row.items.map { stored[it.apiType to it.id] ?: it }))
         }
     }
-    if (state.keys != mdbListKeys) {
-        mdbListKeys = state.keys
+    if (keys != trackerListKeys[trackerAddonId].orEmpty()) {
+        trackerListKeys = trackerListKeys + (trackerAddonId to keys)
         rebuildCatalogOrder(addonsCache)
     }
     scheduleUpdateCatalogRows()
 }
 
 internal fun HomeViewModel.loadMoreCatalogItemsPipeline(catalogId: String, addonId: String, type: String) {
-    // MDBList rows page through their own reader (cursor pages), stored under their order key.
+    // Tracker list rows page through their own reader, stored under their order key.
     if (addonId == MDBLIST_HOME_ADDON_ID && readCatalogRow(catalogId)?.isMdbListHomeRow() == true) {
         mdbListHomeRows.loadMore(catalogId)
+        return
+    }
+    if (addonId == WETRAKR_HOME_ADDON_ID && readCatalogRow(catalogId)?.isWeTrakrHomeRow() == true) {
+        weTrakrHomeRows.loadMore(catalogId)
         return
     }
     val key = catalogKey(addonId = addonId, type = type, catalogId = catalogId)
@@ -549,7 +560,7 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
 
     val computedHomeRows = withContext(Dispatchers.Default) {
         buildList {
-            // By order key: an MDBList row's (Spec 105 S5b1) is not its legacyKey; drawn rows keep the keyed rows' order.
+            // By order key: a tracker list row's (Spec 105 S5b1) is not its legacyKey; drawn rows keep the keyed rows' order.
             val displayRowsByKey = drawnKeys.zip(displayRows).toMap()
             // Build a lookup of placeholder descriptors by key for lazy catalogs
             val placeholdersByKey = synchronized(catalogStateLock) {
@@ -668,7 +679,10 @@ internal fun HomeViewModel.reconcilePosterStatusObserversPipeline(rows: List<Cat
     val allSeriesItemsByKey = linkedMapOf<String, String>()
     rows.asSequence()
         .flatMap { row -> row.items.asSequence() }
-        .filter { it.apiType.equals("series", ignoreCase = true) || it.apiType.equals("tv", ignoreCase = true) }
+        .filter {
+            it.apiType.equals("series", ignoreCase = true) || it.apiType.equals("tv", ignoreCase = true) ||
+                it.apiType.equals("anime", ignoreCase = true)
+        }
         .forEach { item ->
             val key = homeItemStatusKey(item.id, item.apiType)
             if (key !in allSeriesItemsByKey) {
@@ -685,12 +699,15 @@ internal fun HomeViewModel.reconcilePosterStatusObserversPipeline(rows: List<Cat
             movieWatchedBatchJob = viewModelScope.launch {
                 watchProgressRepository.observeWatchedMovieIds()
                     .collectLatest { watchedIds ->
-                        _uiState.update { state ->
-                            val movieStatus = buildMap {
+                        // Built off Main: a Home of many rows holds hundreds of posters.
+                        val movieStatus = withContext(Dispatchers.Default) {
+                            buildMap {
                                 allMovieItemsByKey.forEach { (statusKey, contentId) ->
                                     put(statusKey, contentId in watchedIds)
                                 }
                             }
+                        }
+                        _uiState.update { state ->
                             // Merge with existing status to preserve series entries.
                             val merged = state.movieWatchedStatus
                                 .filterKeys { it !in desiredMovieKeys } + movieStatus
@@ -707,7 +724,14 @@ internal fun HomeViewModel.reconcilePosterStatusObserversPipeline(rows: List<Cat
 
     // Update series watched status from CW pipeline's fully-watched resolution.
     // This piggybacks on the meta lookups CW already performs — no extra network calls.
-    if (allSeriesItemsByKey.isNotEmpty()) {
+    // Restarted only when its keys change (or it ended), not on every reconcile (Spec 162 S12, A8 Y4-19).
+    val desiredSeriesKeys = allSeriesItemsByKey.keys
+    if (desiredSeriesKeys.isEmpty()) {
+        lastSeriesWatchedItemKeys = emptySet()
+        seriesWatchedObserverJob?.cancel()
+        seriesWatchedObserverJob = null
+    } else if (desiredSeriesKeys != lastSeriesWatchedItemKeys || seriesWatchedObserverJob?.isActive != true) {
+        lastSeriesWatchedItemKeys = desiredSeriesKeys
         seriesWatchedObserverJob?.cancel()
         seriesWatchedObserverJob = viewModelScope.launch {
             combine(
@@ -716,34 +740,36 @@ internal fun HomeViewModel.reconcilePosterStatusObserversPipeline(rows: List<Cat
             ) { fullyWatched, watchedItems ->
                 fullyWatched to watchedItems
             }.collectLatest { (fullyWatched, watchedItems) ->
-                val effectiveFullyWatched = reconcileFullyWatchedFromLocalItems(
-                    fullyWatched = fullyWatched,
-                    watchedItems = watchedItems,
-                    seriesContentIds = allSeriesItemsByKey.values
-                )
-                val seriesStatus = buildMap {
-                    allSeriesItemsByKey.forEach { (statusKey, contentId) ->
-                        put(statusKey, contentId in effectiveFullyWatched)
+                val profileId = profileManager.activeProfileId.value
+                val seriesStatus = withContext(Dispatchers.Default) {
+                    val effectiveFullyWatched = reconcileFullyWatchedFromLocalItems(
+                        fullyWatched = fullyWatched,
+                        watchedItems = watchedItems,
+                        seriesContentIds = allSeriesItemsByKey.values,
+                        profileId = profileId
+                    )
+                    buildMap {
+                        allSeriesItemsByKey.forEach { (statusKey, contentId) ->
+                            put(statusKey, contentId in effectiveFullyWatched)
+                        }
                     }
                 }
                 _uiState.update { state ->
                     val merged = state.movieWatchedStatus
-                        .filterKeys { it !in allSeriesItemsByKey.keys } + seriesStatus
+                        .filterKeys { it !in desiredSeriesKeys } + seriesStatus
                     if (state.movieWatchedStatus == merged) state
                     else state.copy(movieWatchedStatus = merged)
                 }
             }
         }
-    } else {
-        seriesWatchedObserverJob?.cancel()
-        seriesWatchedObserverJob = null
     }
 }
 
 private fun HomeViewModel.reconcileFullyWatchedFromLocalItems(
     fullyWatched: Set<String>,
     watchedItems: List<WatchedItem>,
-    seriesContentIds: Iterable<String>
+    seriesContentIds: Iterable<String>,
+    profileId: Int
 ): Set<String> {
     val watchedEpisodesByContentId = watchedItems
         .filter { it.season != null && it.episode != null }
@@ -764,6 +790,9 @@ private fun HomeViewModel.reconcileFullyWatchedFromLocalItems(
     }
     if (cacheResolvedIds.isEmpty()) return fullyWatched
     val mergedHolderIds = (fullyWatched - cacheResolvedIds) + cacheResolvedFullyWatched
+    // Runs off Main: a profile switch meanwhile cleared the cache and the holder, so this pass's
+    // old-profile ids must not be written into the new profile (Spec 48 P2).
+    if (profileManager.activeProfileId.value != profileId) return mergedHolderIds
     if (mergedHolderIds != fullyWatchedSeriesIds.fullyWatchedSeriesIds.value) {
         // Re-applied to the holder's current IDs under its lock (L4-78): `fullyWatched` may be stale.
         fullyWatchedSeriesIds.transformWithValidation(validatedIds = cacheResolvedIds) { current ->

@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -155,8 +156,14 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
     val rowRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val requesterFor = { key: String -> rowRequesters.getOrPut(key) { FocusRequester() } }
     val pillRequesters = remember { mutableMapOf<LiveTvFilter, FocusRequester>() }
-    val selectedPill = pillRequesters.getOrPut(if (ui.filter is LiveTvFilter.Browse) PICKERS_PILL else ui.filter) {
-        FocusRequester()
+    // Country, Category, Language: a Browse filter's pill is the picker opened last (Back from a row
+    // returns to the picker last used).
+    val pickerRequesters = remember { List(BROWSE_PICKERS) { FocusRequester() } }
+    var lastPicker by remember { mutableIntStateOf(0) }
+    val selectedPill = if (ui.filter is LiveTvFilter.Browse) {
+        pickerRequesters[lastPicker]
+    } else {
+        pillRequesters.getOrPut(ui.filter) { FocusRequester() }
     }
     val retryRequester = remember { FocusRequester() }
     // Live search (Spec 111 stages 1-7): open = its field in the pill row's place, the rows its results.
@@ -182,7 +189,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
     // Seeded on List's row, a few rows down like the list (a state made once per showing: a grid back
     // from full screen or an empty filter keeps its scroll).
     val gridListState = remember(gridShown) {
-        LazyListState((rows.indexOfFirst { it.channel.key == viewModel.focusedKey.value } - live.focusRowsAbove).coerceAtLeast(0))
+        LazyListState((rows.indexOfKey(viewModel.focusedKey.value) - live.focusRowsAbove).coerceAtLeast(0))
     }
     val guideCursor = remember(gridShown) { GuideCursor() }
     val gridRequester = remember { FocusRequester() }
@@ -207,7 +214,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
      */
     val focusRowOrPill = { key: String? ->
         scope.launch {
-            val index = rows.indexOfFirst { it.channel.key == key }
+            val index = rows.indexOfKey(key)
             if (key != null && index >= 0 && guide != null) {
                 guideCursor.focus(key, rows, guide, ui.nowMs)
                 gridRequester.requestFocusAfterFrames()
@@ -262,7 +269,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
         } else if (!searching && searchClosing) {
             searchClosing = false
             val key = searchLeftKey
-            if (key != null && rows.any { it.channel.key == key }) focusRowOrPill(key)
+            if (key != null && rows.indexOfKey(key) >= 0) focusRowOrPill(key)
             else searchButtonRequester.requestFocusAfterFrames()
         }
     }
@@ -288,7 +295,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
     // pill when the filter lists nothing (Down enters the list once it has rows).
     LaunchedEffect(Unit) {
         if (rowsEmpty) topRequester.requestFocusAfterFrames()
-        else focusRowOrPill(focusedKey?.takeIf { k -> rows.any { it.channel.key == k } } ?: rows.first().channel.key)
+        else focusRowOrPill(focusedKey?.takeIf { k -> rows.indexOfKey(k) >= 0 } ?: rows.first().channel.key)
     }
     // Down pressed on a pill before its filter's rows were derived: entered once they land.
     var pendingEnter by remember { mutableStateOf(false) }
@@ -381,6 +388,8 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
         counts = ui.counts,
         view = ui.view,
         pillRequesters = pillRequesters,
+        pickerRequesters = pickerRequesters,
+        onPickerOpened = { lastPicker = it },
         selectedPill = selectedPill,
         // Down from the bar lands on the pills only while the list is empty (TopBarScaffold).
         contentRequester = contentRequester.takeIf { rowsEmpty },
@@ -459,7 +468,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
             onWatch = { if (viewModel.tuneNow(it.channel)) fullScreen = true },
             onOptions = { row ->
                 panelRow = row
-                panelIndex = rows.indexOfFirst { it.channel.key == row.channel.key }
+                panelIndex = rows.indexOfKey(row.channel.key)
             },
             modifier = Modifier
                 .padding(start = NuvioTheme.layout.tvSafeHorizontal, end = NuvioTheme.layout.tvSafeHorizontal, top = live.guideTop)
@@ -513,7 +522,7 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
                     onClick = { if (viewModel.tuneNow(row.channel)) fullScreen = true },
                     onLongPress = {
                         panelRow = row
-                        panelIndex = rows.indexOfFirst { it.channel.key == row.channel.key }
+                        panelIndex = rows.indexOfKey(row.channel.key)
                     },
                     mark = search.mark(rowKey),
                     modifier = Modifier
@@ -619,13 +628,13 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
             onDismiss = {
                 panelRow = null
                 // Unfavorited in Favorites, the row left the list: the one now at its place, else the last.
-                val stillListed = rows.any { it.channel.key == key }
+                val stillListed = rows.indexOfKey(key) >= 0
                 val neighbour = rows.getOrNull(panelIndex) ?: rows.lastOrNull()
                 focusRowOrPill(if (stillListed) key else neighbour?.channel?.key)
             },
             onHidden = {
                 // The row leaves the list: focus the one after it, else the one before.
-                val index = rows.indexOfFirst { it.channel.key == key }
+                val index = rows.indexOfKey(key)
                 val neighbour = rows.getOrNull(index + 1) ?: rows.getOrNull(index - 1)
                 panelRow = null
                 focusRowOrPill(neighbour?.channel?.key.takeIf { index >= 0 })
@@ -641,8 +650,11 @@ private fun LiveTvContent(viewModel: LiveTvViewModel, ui: LiveTvUiState, onOpenS
  * then at the row's end the View picker ([view], value only, Spec 67 D7 Q1; its panel ends in the
  * [previewOnFocus] row, Spec 111 stage 16)
  * and Sources; first of all the search button (Spec 111 stage 1: never a filter, OK = [onOpenSearch]).
- * Entering it lands on [selectedPill] (the Country picker for a
- * Browse). [onDown] handles Down from any pill and says whether it consumed the key.
+ * Directional entry (Up from the rows) and Down from the bar ([contentRequester], an empty list) land
+ * on [selectedPill] (for a Browse the picker opened last, [onPickerOpened]); a programmatic request
+ * keeps its own target (Spec 144 F22, F23: a restorer here turned search closing onto its button, and
+ * Back to the filters after a View pick, into its own saved pill). [onDown] handles Down from any pill
+ * and says whether it consumed the key.
  */
 @Composable
 private fun LiveTvPillRow(
@@ -653,6 +665,8 @@ private fun LiveTvPillRow(
     counts: Map<LiveTvFilter, Int>,
     view: LiveTvView,
     pillRequesters: MutableMap<LiveTvFilter, FocusRequester>,
+    pickerRequesters: List<FocusRequester>,
+    onPickerOpened: (Int) -> Unit,
     selectedPill: FocusRequester,
     contentRequester: FocusRequester?,
     onSelect: (LiveTvFilter) -> Unit,
@@ -703,11 +717,15 @@ private fun LiveTvPillRow(
             naturals = values.map { liveTvPickerWidth(null, it, live) },
             floor = liveTvPickerWidth(null, 0.dp, live)
         )
+        // A pill's requester; the selected one also takes Down from the bar.
+        fun Modifier.pill(requester: FocusRequester): Modifier = focusRequester(requester)
+            .then(if (contentRequester != null && requester == selectedPill) Modifier.focusRequester(contentRequester) else Modifier)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (contentRequester != null) Modifier.focusRequester(contentRequester) else Modifier)
-                .focusRestorer(selectedPill)
+                .focusProperties {
+                    onEnter = { if (requestedFocusDirection != FocusDirection.Enter) selectedPill.requestFocus() }
+                }
                 .focusGroup()
                 .onPreviewKeyEvent { event ->
                     val key = event.nativeKeyEvent
@@ -733,7 +751,7 @@ private fun LiveTvPillRow(
                             onClick = { onSelect(filter) },
                             count = counts[filter],
                             modifier = Modifier
-                                .focusRequester(pillRequesters.getOrPut(filter) { FocusRequester() })
+                                .pill(pillRequesters.getOrPut(filter) { FocusRequester() })
                                 .onFocusChanged { if (it.isFocused) onSelect(filter) }
                         )
                     }
@@ -753,9 +771,12 @@ private fun LiveTvPillRow(
                         }
                     },
                     selectedValue = browse.country ?: PICKER_ALL,
-                    onOpen = { onSelect(browse) },
+                    onOpen = {
+                        onPickerOpened(0)
+                        onSelect(browse)
+                    },
                     onSelect = { v -> onSelect(browse.copy(country = v.ifEmpty { null })) },
-                    modifier = shrink[0].focusRequester(pillRequesters.getOrPut(PICKERS_PILL) { FocusRequester() }),
+                    modifier = shrink[0].pill(pickerRequesters[0]),
                     showLabel = captions
                 )
                 LiveTvPicker(
@@ -770,9 +791,12 @@ private fun LiveTvPillRow(
                         }
                     },
                     selectedValue = browse.category ?: PICKER_ALL,
-                    onOpen = { onSelect(browse) },
+                    onOpen = {
+                        onPickerOpened(1)
+                        onSelect(browse)
+                    },
                     onSelect = { v -> onSelect(browse.copy(category = v.ifEmpty { null })) },
-                    modifier = shrink[1],
+                    modifier = shrink[1].pill(pickerRequesters[1]),
                     showLabel = captions
                 )
                 LiveTvPicker(
@@ -787,9 +811,12 @@ private fun LiveTvPillRow(
                         }
                     },
                     selectedValue = browse.language ?: PICKER_ALL,
-                    onOpen = { onSelect(browse) },
+                    onOpen = {
+                        onPickerOpened(2)
+                        onSelect(browse)
+                    },
                     onSelect = { v -> onSelect(browse.copy(language = v.ifEmpty { null })) },
-                    modifier = shrink[2],
+                    modifier = shrink[2].pill(pickerRequesters[2]),
                     showLabel = captions
                 )
             }
@@ -985,8 +1012,8 @@ private fun LiveTvSkeleton() {
     }
 }
 
-/** The pill-requester key of the Country picker: a Browse filter's pill, whatever its values. */
-private val PICKERS_PILL: LiveTvFilter = LiveTvFilter.ALL
+/** The Browse pickers: Country, Category, Language. */
+private const val BROWSE_PICKERS = 3
 
 private const val SKELETON_PILLS = 7
 private const val SKELETON_ROWS = 6

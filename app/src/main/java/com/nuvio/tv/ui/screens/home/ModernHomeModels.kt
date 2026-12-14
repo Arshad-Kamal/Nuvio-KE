@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.home
 
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import com.nuvio.tv.domain.model.CatalogRow
@@ -14,6 +15,7 @@ import com.nuvio.tv.ui.util.computeAirDateBadgeText
 import com.nuvio.tv.ui.util.formatHeroRuntime
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.R
+import com.nuvio.tv.core.util.parseEpisodeReleaseLocalDate
 import com.nuvio.tv.ui.components.formatContinueWatchingProgressLabel
 import com.nuvio.tv.ui.components.brokenImageUrls
 import com.nuvio.tv.ui.components.marquee.formatRatingScore
@@ -23,6 +25,11 @@ import com.nuvio.tv.ui.util.StableSet
 import com.nuvio.tv.ui.util.asStable
 import com.nuvio.tv.ui.util.extractYearOrRange
 import com.nuvio.tv.ui.util.extractYearText
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 internal const val MODERN_HERO_FOCUS_DEBOUNCE_MS = 450L
 // Focus changes closer together than this are rapid D-pad travel and use the rapid settle delay.
@@ -45,6 +52,8 @@ data class HeroPreview(
     val runtimeText: String? = null,
     /** Continue Watching status beside the hero progress bar ("8 min left", "Next Up"). */
     val secondaryHighlightText: String? = null,
+    /** Spec 175 D8: Continue Watching premiere dot line ("Premieres Fri 18 Dec · 21:00"). */
+    val premiereLine: String? = null,
     /** Spec 100 D2: Picked for you only, the watched title in "Because you watched X" (the same line). */
     val pickReason: String? = null,
     val imdbText: String?,
@@ -107,6 +116,12 @@ internal data class FocusedCatalogSelection(
     val payload: ModernPayload
 )
 
+/** Spec 175 D7: chip border + text accent tone for Continue Watching corner chips. */
+enum class CardChipTone {
+    DEFAULT,
+    PREMIERE
+}
+
 @Immutable
 data class ModernCarouselItem(
     val key: String,
@@ -117,6 +132,8 @@ data class ModernCarouselItem(
     val payload: ModernPayload,
     val metaPreview: MetaPreview? = null,
     val cornerLabel: String? = null,
+    val cornerLabelTrailing: String? = null,
+    val cornerLabelTone: CardChipTone = CardChipTone.DEFAULT,
     val progressFraction: Float? = null,
     /** Spec 122 V3: pack ids of a previewed filter hit, drawn as the card's band (D1); empty when clean. */
     val filterHits: List<String> = emptyList()
@@ -138,8 +155,11 @@ data class HeroCarouselRow(
     val isLoading: Boolean = false,
     /** The source row's page (CatalogRow.currentPage): the load-more trigger's key (RowLoadMoreTrigger). */
     val currentPage: Int = 0,
-    /** An MDBList row (Spec 105 S5b1, D1): the title leads with MDBList's glyph; its suffix always names MDBList. */
-    val mdbList: Boolean = false
+    /**
+     * A tracker list row's logo (MDBList's, Spec 105 S5b1 D1; WeTrakr's, Spec 166 G2): the title leads with it and its
+     * suffix always names the tracker. Null on every other row.
+     */
+    @DrawableRes val trackerLogo: Int? = null
 )
 
 @Immutable
@@ -253,6 +273,11 @@ internal fun buildContinueWatchingItem(
     upcomingLabel: String,
     context: android.content.Context
 ): ModernCarouselItem {
+    val isUnairedPremiere = item is ContinueWatchingItem.NextUp && item.info.isPremiere && !item.info.hasAired
+    val zoneId = ZoneId.systemDefault()
+    val today = LocalDate.now(zoneId)
+    val locale = Locale.getDefault()
+
     val secondaryHighlightText = when (item) {
         is ContinueWatchingItem.InProgress -> {
             val progress = item.progress
@@ -265,7 +290,10 @@ internal fun buildContinueWatchingItem(
             )
         }
         is ContinueWatchingItem.NextUp -> {
-            if (item.info.isReleaseAlert) {
+            if (isUnairedPremiere) {
+                // Spec 175 D8: hero states the premiere once in premiereLine, not in secondaryHighlightText.
+                null
+            } else if (item.info.isReleaseAlert) {
                 if (item.info.isNewSeasonRelease) {
                     context.getString(R.string.cw_new_season)
                 } else {
@@ -278,6 +306,21 @@ internal fun buildContinueWatchingItem(
                 context.getString(R.string.cw_next_up)
             }
         }
+    }
+
+    val premiereLine = if (isUnairedPremiere) {
+        formatPremiereHeroLine(
+            releasedIso = item.info.released,
+            today = today,
+            zoneId = zoneId,
+            locale = locale,
+            todayWithTime = { time -> context.getString(R.string.cw_hero_premieres_today, time) },
+            todayNoTime = context.getString(R.string.cw_hero_premieres_today_no_time),
+            onDateWithTime = { date, time -> context.getString(R.string.cw_hero_premieres_on, date, time) },
+            onDateNoTime = { date -> context.getString(R.string.cw_hero_premieres_on_no_time, date) }
+        )
+    } else {
+        null
     }
 
     val heroPreview = when (item) {
@@ -334,6 +377,7 @@ internal fun buildContinueWatchingItem(
                 isSeries = true,
                 yearText = extractYearOrRange(item.info.releaseInfo),
                 secondaryHighlightText = secondaryHighlightText,
+                premiereLine = premiereLine,
                 imdbText = formatRatingScore(item.info.imdbRating),
                 genres = item.info.genres.asStable(),
                 poster = item.info.poster,
@@ -361,7 +405,9 @@ internal fun buildContinueWatchingItem(
                 firstNonBlank(item.progress.poster, item.progress.backdrop)
             }
         }
-        is ContinueWatchingItem.NextUp -> if (useLandscapePosters) {
+        is ContinueWatchingItem.NextUp -> if (isUnairedPremiere) {
+            firstNonBlank(item.info.backdrop, item.info.poster, item.info.thumbnail)
+        } else if (useLandscapePosters) {
             if (item.info.hasAired) {
                 firstNonBlank(item.info.thumbnail, item.info.poster, item.info.backdrop)
             } else {
@@ -372,8 +418,9 @@ internal fun buildContinueWatchingItem(
         }
     }
 
-    // Card chip (Marquee): the episode code for a series in progress, "<status> · code" for
-    // Next Up; movies in progress carry none.
+    // Card chip (Marquee): the episode code for a series in progress, "S1 E1" + trailing
+    // "TODAY"/"IN N DAYS" chip for an unaired premiere (Spec 175 D7), "<status> · code" for other
+    // Next Up; movies carry none.
     val cornerLabel = when (item) {
         is ContinueWatchingItem.InProgress -> {
             val s = item.progress.season
@@ -384,16 +431,41 @@ internal fun buildContinueWatchingItem(
                 null
             }
         }
-        is ContinueWatchingItem.NextUp -> "$secondaryHighlightText · " + context.getString(
-            R.string.season_episode_format,
-            item.info.season,
-            item.info.episode
-        )
-    }?.uppercase()
+        is ContinueWatchingItem.NextUp -> {
+            val episodeCode = context.getString(
+                R.string.season_episode_format,
+                item.info.season,
+                item.info.episode
+            )
+            if (isUnairedPremiere) {
+                episodeCode
+            } else {
+                "$secondaryHighlightText · $episodeCode"
+            }
+        }
+    }?.uppercase(locale)
+
+    val cornerLabelTrailing = if (isUnairedPremiere) {
+        formatPremiereChipCountdown(
+            releasedIso = item.info.released,
+            today = today,
+            zoneId = zoneId,
+            todayLabel = context.getString(R.string.cw_premiere_today),
+            inDaysLabel = { days ->
+                context.resources.getQuantityString(R.plurals.cw_premiere_in_days, days, days)
+            }
+        )?.uppercase(locale)
+    } else {
+        null
+    }
+
+    val cornerLabelTone = if (cornerLabelTrailing != null) CardChipTone.PREMIERE else CardChipTone.DEFAULT
 
     return ModernCarouselItem(
         key = continueWatchingItemKey(item),
         cornerLabel = cornerLabel,
+        cornerLabelTrailing = cornerLabelTrailing,
+        cornerLabelTone = cornerLabelTone,
         progressFraction = (item as? ContinueWatchingItem.InProgress)?.progress?.progressPercentage,
         title = when (item) {
             is ContinueWatchingItem.InProgress -> item.progress.name
@@ -427,6 +499,59 @@ internal fun buildContinueWatchingItem(
         payload = ModernPayload.ContinueWatching(item),
         filterHits = item.filterHits
     )
+}
+
+private val PREMIERE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+/**
+ * Pure Spec 175 D7 countdown suffix for a Continue Watching premiere chip: `"Today"` when airing
+ * today (or earlier local date while still unaired), else `"In N days"` (`"In 1 day"`).
+ */
+internal fun formatPremiereChipCountdown(
+    releasedIso: String?,
+    today: LocalDate,
+    zoneId: ZoneId,
+    todayLabel: String,
+    inDaysLabel: (Int) -> String
+): String? {
+    val airDate = parseEpisodeReleaseLocalDate(releasedIso, zoneId) ?: return null
+    val daysUntil = ChronoUnit.DAYS.between(today, airDate)
+    return if (daysUntil <= 0L) todayLabel else inDaysLabel(daysUntil.toInt())
+}
+
+/**
+ * Pure Spec 175 D8 hero dot line for an unaired premiere: `"Premieres today · 21:00"` or
+ * `"Premieres Fri 18 Dec · 21:00"`, omitting the time when the entry carries no air time.
+ */
+internal fun formatPremiereHeroLine(
+    releasedIso: String?,
+    today: LocalDate,
+    zoneId: ZoneId,
+    locale: Locale,
+    todayWithTime: (String) -> String,
+    todayNoTime: String,
+    onDateWithTime: (String, String) -> String,
+    onDateNoTime: (String) -> String
+): String? {
+    val timedInstant = parseTimedEpisodeReleaseInstant(releasedIso, zoneId)
+    if (timedInstant != null) {
+        val zoned = timedInstant.atZone(zoneId)
+        val airDate = zoned.toLocalDate()
+        val timeText = zoned.toLocalTime().format(PREMIERE_TIME_FORMATTER)
+        return if (airDate == today) {
+            todayWithTime(timeText)
+        } else {
+            val dateText = airDate.format(DateTimeFormatter.ofPattern("EEE d MMM", locale))
+            onDateWithTime(dateText, timeText)
+        }
+    }
+    val airDate = parseEpisodeReleaseLocalDate(releasedIso, zoneId) ?: return null
+    return if (airDate == today) {
+        todayNoTime
+    } else {
+        val dateText = airDate.format(DateTimeFormatter.ofPattern("EEE d MMM", locale))
+        onDateNoTime(dateText)
+    }
 }
 
 /**
@@ -592,7 +717,13 @@ internal fun buildCollectionFolderItem(
     )
 }
 
+/**
+ * A8 N1-50 (NM 4eb7dda70): keyed by show, so a card that moves on to the next episode updates in place and
+ * keeps focus. [mergeContinueWatchingItems] keeps one card per non-blank id; a blank id keeps the episode key.
+ */
 internal fun continueWatchingItemKey(item: ContinueWatchingItem): String {
+    val contentId = item.contentId()
+    if (contentId.isNotBlank()) return "cw_$contentId"
     return when (item) {
         is ContinueWatchingItem.InProgress ->
             "cw_inprogress_${item.progress.contentId}_${item.progress.season ?: -1}_${item.progress.episode ?: -1}"

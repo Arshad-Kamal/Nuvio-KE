@@ -187,7 +187,10 @@ private fun layoutSectionLabel(section: LayoutSection): String = stringResource(
     }
 )
 
-/** Stage `layout-home`: Card shape, Discover, Ratings on Home, Trailer (Spec 96); three rows in the group. */
+/**
+ * Stage `layout-home`: Card shape, Discover, Calendar (Spec 175 D11), Ratings on Home, Trailer (Spec 96);
+ * three rows in the group.
+ */
 private fun LazyListScope.homeItems(
     state: LayoutSettingsUiState,
     onEvent: (LayoutSettingsEvent) -> Unit,
@@ -215,6 +218,16 @@ private fun LazyListScope.homeItems(
             subtitle = stringResource(R.string.layout_discover_sub),
             value = discoverLocationLabel(state.discoverLocation),
             onClick = onOpenDiscover
+        )
+    }
+    // Spec 175 D11: directly under Discover, both rows decide whether a top-bar destination exists;
+    // the slot under this one stays free for Live TV.
+    item(key = "layout_calendar") {
+        SettingsSwitchRow(
+            title = stringResource(R.string.layout_calendar),
+            subtitle = stringResource(R.string.layout_calendar_sub),
+            checked = state.calendarEnabled,
+            onCheckedChange = { onEvent(LayoutSettingsEvent.SetCalendarEnabled(it)) }
         )
     }
     item(key = "layout_home_ratings") {

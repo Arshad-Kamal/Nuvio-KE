@@ -7,6 +7,8 @@ import com.nuvio.tv.LocaleCache
 import com.nuvio.tv.R
 import com.nuvio.tv.core.scout.ScoutRowItem
 import com.nuvio.tv.data.mdblist.isMdbListHomeRow
+import com.nuvio.tv.data.wetrakr.isWeTrakrHomeRow
+import androidx.annotation.DrawableRes
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.Collection
 import com.nuvio.tv.domain.model.ContentType
@@ -117,19 +119,20 @@ internal fun buildModernHomePresentation(
                     } else {
                         val rowItemOccurrenceCounts = mutableMapOf<String, Int>()
                         val rowItemCache = cache.catalogItemCache.getOrPut(rowKey) { mutableMapOf() }
-                        // D1: an MDBList list mixes films and shows (no type suffix) and always names MDBList.
-                        val mdbList = row.isMdbListHomeRow()
+                        // D1: a tracker's list mixes films and shows (no type suffix) and always names the tracker.
+                        val trackerLogo = trackerListLogo(row.addonId, row.addonBaseUrl, row.catalogId)
+                        val trackerList = trackerLogo != null
                         HeroCarouselRow(
                             key = rowKey,
                             title = catalogRowTitle(
                                 catalogName = row.catalogName,
                                 apiType = row.apiType,
-                                showCatalogTypeSuffix = input.showCatalogTypeSuffix && !mdbList,
+                                showCatalogTypeSuffix = input.showCatalogTypeSuffix && !trackerList,
                                 strTypeMovie = strTypeMovie,
                                 strTypeSeries = strTypeSeries
                             ),
-                            titleSuffix = catalogRowTitleSuffix(row.addonName, input.showAddonName || mdbList),
-                            mdbList = mdbList,
+                            titleSuffix = catalogRowTitleSuffix(row.addonName, input.showAddonName || trackerList),
+                            trackerLogo = trackerLogo,
                             globalRowIndex = index,
                             catalogId = row.catalogId,
                             addonId = row.addonId,
@@ -261,8 +264,9 @@ internal fun buildModernHomePresentation(
                             )
                         )
                     }.asStable()
-                    val mdbList = isMdbListHomeRow(homeRow.addonId, homeRow.addonBaseUrl, homeRow.catalogId)
-                    val placeholderTitle = if (input.showCatalogTypeSuffix && !mdbList) {
+                    val trackerLogo = trackerListLogo(homeRow.addonId, homeRow.addonBaseUrl, homeRow.catalogId)
+                    val trackerList = trackerLogo != null
+                    val placeholderTitle = if (input.showCatalogTypeSuffix && !trackerList) {
                         homeRow.displayTitle
                     } else {
                         homeRow.catalogName.replaceFirstChar { it.uppercase() }
@@ -270,8 +274,8 @@ internal fun buildModernHomePresentation(
                     val placeholderRow = HeroCarouselRow(
                         key = stableRowKey,
                         title = placeholderTitle,
-                        titleSuffix = catalogRowTitleSuffix(homeRow.addonName, input.showAddonName || mdbList),
-                        mdbList = mdbList,
+                        titleSuffix = catalogRowTitleSuffix(homeRow.addonName, input.showAddonName || trackerList),
+                        trackerLogo = trackerLogo,
                         globalRowIndex = index,
                         catalogId = homeRow.catalogId,
                         addonId = homeRow.addonId,
@@ -475,4 +479,12 @@ internal fun buildCarouselRowLookups(carouselRows: List<HeroCarouselRow>): Carou
         activeRowKeys = activeRowKeys.asStable(),
         activeCatalogItemIds = activeCatalogItemIds.asStable()
     )
+}
+
+/** A tracker list row's logo (MDBList's or WeTrakr's Home rows), null for any other row. */
+@DrawableRes
+internal fun trackerListLogo(addonId: String?, addonBaseUrl: String?, catalogId: String?): Int? = when {
+    isMdbListHomeRow(addonId, addonBaseUrl, catalogId) -> R.drawable.ic_tracker_mdblist
+    isWeTrakrHomeRow(addonId, addonBaseUrl, catalogId) -> R.drawable.ic_tracker_wetrakr
+    else -> null
 }

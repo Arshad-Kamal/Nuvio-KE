@@ -1,6 +1,7 @@
 package com.nuvio.tv.data.repository
 
 import com.nuvio.tv.core.auth.AuthManager
+import com.nuvio.tv.core.logging.forLog
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.recommendations.TvRecommendationManager
 import com.nuvio.tv.core.recommendations.WatchNextRemoval
@@ -530,7 +531,7 @@ class WatchProgressRepositoryImpl @Inject constructor(
                 withContext(NonCancellable) {
                     watchProgressSyncService.pushSingleToRemote(progressKey, progress, profileId)
                         .onFailure { error ->
-                            Log.w(TAG, "Failed single progress push; falling back to full sync next cycle", error)
+                            Log.w(TAG, "Failed single progress push; falling back to full sync next cycle", error.forLog())
                         }
                 }
             }
@@ -558,7 +559,7 @@ class WatchProgressRepositoryImpl @Inject constructor(
         if (authManager.isAuthenticated && remoteDeleteKeys.isNotEmpty()) {
             watchProgressSyncService.deleteFromRemote(remoteDeleteKeys, profileId = profileId)
                 .onFailure { error ->
-                    Log.w(TAG, "removeProgress remote delete failed; relying on push sync", error)
+                    Log.w(TAG, "removeProgress remote delete failed; relying on push sync", error.forLog())
                 }
         }
         triggerRemoteSync(profileId = profileId)
@@ -582,13 +583,13 @@ class WatchProgressRepositoryImpl @Inject constructor(
         if (authManager.isAuthenticated && remoteDeleteKeys.isNotEmpty()) {
             watchProgressSyncService.deleteFromRemote(remoteDeleteKeys, profileId = profileId)
                 .onFailure { error ->
-                    Log.w(TAG, "removeFromHistory remote delete failed; relying on push sync", error)
+                    Log.w(TAG, "removeFromHistory remote delete failed; relying on push sync", error.forLog())
                 }
         }
         if (authManager.isAuthenticated) {
             watchedItemsSyncService.deleteFromRemote(contentId, season, episode, profileId = profileId)
                 .onFailure { error ->
-                    Log.w(TAG, "removeFromHistory watched item remote delete failed", error)
+                    Log.w(TAG, "removeFromHistory watched item remote delete failed", error.forLog())
                 }
         }
         triggerRemoteSync(profileId = profileId)
@@ -612,10 +613,10 @@ class WatchProgressRepositoryImpl @Inject constructor(
         } + contentId
         if (authManager.isAuthenticated) {
             watchProgressSyncService.deleteFromRemote(remoteDeleteKeys.distinct(), profileId = profileId)
-                .onFailure { error -> Log.w(TAG, "removeFromHistoryBatch remote delete failed", error) }
+                .onFailure { error -> Log.w(TAG, "removeFromHistoryBatch remote delete failed", error.forLog()) }
             watchedItemsSyncService.deleteFromRemoteBatch(contentId, episodes, profileId = profileId)
                 .onFailure { error ->
-                    Log.w(TAG, "removeFromHistoryBatch watched item remote delete failed", error)
+                    Log.w(TAG, "removeFromHistoryBatch watched item remote delete failed", error.forLog())
                 }
         }
         triggerRemoteSync(profileId = profileId)

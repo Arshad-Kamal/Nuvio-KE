@@ -625,16 +625,10 @@
     <string name="playback_show_loading_status">Tampilkan status pemuatan</string>
     <string name="playback_show_loading_status_sub">Tampilkan progres langkah demi langkah saat pemutar sedang diinisialisasi.</string>
     <string name="player_sync_line">Baris Sinkronisasi</string>
-    <string name="subtitle_timing_press_sync">Tekan Sinkronisasi saat Anda mendengar baris dialog.</string>
-    <string name="subtitle_timing_sync_button">Sinkronisasi</string>
     <string name="subtitle_timing_select_addon_first">Pilih trek subtitle addon terlebih dahulu.</string>
     <string name="subtitle_auto_sync_select_addon_track">Pilih trek subtitle addon untuk menggunakan Sinkronisasi Otomatis.</string>
     <string name="subtitle_auto_sync_applied">Sinkronisasi diterapkan: %1$s</string>
     <string name="subtitle_timing_loading">Memuat baris subtitle…</string>
-    <string name="subtitle_timing_no_lines_found">Tidak ada baris subtitle ditemukan di sekitar momen ini.</string>
-    <string name="subtitle_timing_press_back_cancel">Tekan Kembali untuk membatalkan</string>
-    <string name="subtitle_timing_captured_at">Ditangkap pada %1$s</string>
-    <string name="subtitle_timing_capturing">Menangkap…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nuditas</string>

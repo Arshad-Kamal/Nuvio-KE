@@ -2,6 +2,7 @@ package com.nuvio.tv.core.profile
 
 import android.content.Context
 import com.nuvio.tv.R
+import com.nuvio.tv.core.calendar.CalendarCacheStore
 import com.nuvio.tv.data.local.ContinueWatchingEnrichmentCache
 import com.nuvio.tv.data.local.ProfileContentFilterStore
 import com.nuvio.tv.data.local.ProfileDataStore
@@ -25,8 +26,21 @@ class ProfileManager @Inject constructor(
     private val profileDataStore: ProfileDataStore,
     private val factory: ProfileDataStoreFactory,
     @param:ApplicationContext private val context: Context,
-    private val contentFilterStore: ProfileContentFilterStore
+    private val contentFilterStore: ProfileContentFilterStore,
+    private val calendarCacheStore: CalendarCacheStore
 ) {
+    internal constructor(
+        profileDataStore: ProfileDataStore,
+        factory: ProfileDataStoreFactory,
+        context: Context,
+        contentFilterStore: ProfileContentFilterStore
+    ) : this(
+        profileDataStore = profileDataStore,
+        factory = factory,
+        context = context,
+        contentFilterStore = contentFilterStore,
+        calendarCacheStore = CalendarCacheStore(context)
+    )
     companion object {
         const val MAX_PROFILES = 6
         const val PIN_LENGTH = 4
@@ -147,6 +161,11 @@ class ProfileManager @Inject constructor(
         // this a future profile that reuses the id would show this profile's row.
         ContinueWatchingEnrichmentCache.nextUpCacheFile(context.filesDir, profileId).delete()
         ContinueWatchingEnrichmentCache.inProgressCacheFile(context.filesDir, profileId).delete()
+
+        // The Episode Calendar snapshot cache is keyed by profile id too; removing the file and
+        // bumping the invalidation generation stops a future profile that reuses the id from
+        // inheriting it, even if a fetch was in flight when the profile was deleted.
+        calendarCacheStore.delete(profileId)
 
         val suffixWithExtension = "_p${profileId}.preferences_pb"
         // Shadow copies follow ProfileDataStoreFactory.writeShadowCopy's

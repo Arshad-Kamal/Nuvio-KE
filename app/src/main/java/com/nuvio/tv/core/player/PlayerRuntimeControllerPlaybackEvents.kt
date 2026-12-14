@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
 import com.nuvio.tv.R
 import com.nuvio.tv.data.local.SubtitleStyleSettings
+import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.domain.model.WatchProgress
 import kotlinx.coroutines.delay
@@ -214,6 +215,10 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
             if (isUsingMpvEngine()) {
                 val view = mpvView
                 if (view != null) {
+                    // Spec 184 D1: this tick's libmpv reads run on the mpv worker while main stays free; the
+                    // getters below return them. A view or engine change while suspended starts the tick over.
+                    view.refreshState()
+                    if (mpvView !== view || !isUsingMpvEngine()) continue
                     // Read before the failure slot: mpv posts its playback start before an END_FILE
                     // that follows it, so a failure after an observed start is taken this tick.
                     val playbackStarted = view.hasStartedPlayback()
@@ -299,6 +304,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                             playbackEnded = naturalEnded
                         )
                     }
+                    if (firstFrameReady && playingNow && !cacheBuffering) tryShowParentalGuide()
                     updateMpvAvailableTracks()
                     updateActiveSkipInterval(pos)
                     evaluatePostPlayOverlayVisibility(
@@ -984,12 +990,15 @@ internal fun PlayerRuntimeController.setSubtitleDelayMs(targetMs: Int, showOverl
             )
         }
     } else {
-        // Silent change (AutoSync's delay reset): the controls stay as they are (upstream daad73db5).
+        // Silent change (AutoSync's delay reset, Manual sync's apply and Reset): the controls stay as they are
+        // (upstream daad73db5). Manual sync's "Sync applied" line no longer matches the new delay (Spec 133);
+        // its apply sets the line again after this call.
         hideSubtitleDelayOverlayJob?.cancel()
         _uiState.update {
             it.copy(
                 subtitleDelayMs = newDelayMs,
-                showSubtitleDelayOverlay = false
+                showSubtitleDelayOverlay = false,
+                subtitleManualSyncStatus = null
             )
         }
     }
@@ -1100,6 +1109,8 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
                     setPlaybackPaused(true)
                     stopProgressUpdates()
                     stopWatchProgressSaving()
+                    // Spec 164 P5 (A8 N6-2): as Exo's pause; a paused player left alone can be killed.
+                    saveWatchProgress()
                     schedulePauseOverlay()
                 } else {
                     userPausedManually = false
@@ -1395,9 +1406,6 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         PlayerEvent.OnDismissSubtitleTimingDialog -> {
             dismissSubtitleTimingDialog()
         }
-        PlayerEvent.OnCaptureSubtitleManualSyncTime -> {
-            captureSubtitleManualSyncTime()
-        }
         is PlayerEvent.OnApplySubtitleManualSyncCue -> {
             applySubtitleManualSyncCue(event.cueStartTimeMs)
         }
@@ -1405,6 +1413,8 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         PlayerEvent.OnReloadSubtitleManualSyncCues -> {
             reloadSubtitleManualSyncCues()
         }
+        PlayerEvent.OnToggleManualSyncPlayback -> toggleManualSyncPlayback()
+        PlayerEvent.OnReplayManualSync -> replayManualSync()
         PlayerEvent.OnShowSubtitleDelayOverlay -> {
             showSubtitleDelayOverlay()
         }
@@ -1508,7 +1518,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             filterEpisodeList(event.filter)
         }
         is PlayerEvent.OnEpisodeStreamSelected -> {
-            switchToEpisodeStream(event.stream, handPicked = true)
+            switchToEpisodeStream(event.stream, handPicked = true, fromPanel = true)
         }
         PlayerEvent.OnShowSourcesPanel -> {
             showSourcesPanel()
@@ -1526,7 +1536,7 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
             filterSourceList(event.filter)
         }
         is PlayerEvent.OnSourceStreamSelected -> {
-            switchToSourceStream(event.stream, handPicked = true)
+            switchToSourceStream(event.stream, handPicked = true, fromPanel = true)
         }
         is PlayerEvent.OnPreferSource -> {
             preferSource(event.stream)
@@ -1614,11 +1624,23 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         is PlayerEvent.OnSetSubtitleBold -> {
             scope.launch { playerSettingsDataStore.setSubtitleBold(event.bold) }
         }
+        is PlayerEvent.OnSetSubtitlePreset -> {
+            scope.launch { playerSettingsDataStore.setSubtitlePreset(event.preset) }
+        }
         is PlayerEvent.OnSetSubtitleEdgeStyle -> {
             scope.launch { playerSettingsDataStore.setSubtitleEdgeStyle(event.style) }
         }
         is PlayerEvent.OnSetSubtitleOutlineColor -> {
             scope.launch { playerSettingsDataStore.setSubtitleOutlineColor(event.color) }
+        }
+        is PlayerEvent.OnSetSubtitleOutlineWidth -> {
+            scope.launch { playerSettingsDataStore.setSubtitleOutlineWidth(event.width) }
+        }
+        is PlayerEvent.OnSetSubtitleFont -> {
+            scope.launch { playerSettingsDataStore.setSubtitleFont(event.id, event.family) }
+        }
+        is PlayerEvent.OnSetSubtitleBackgroundColor -> {
+            scope.launch { playerSettingsDataStore.setSubtitleBackgroundColor(event.color) }
         }
         is PlayerEvent.OnSetSubtitleVerticalOffset -> {
             scope.launch { playerSettingsDataStore.setSubtitleVerticalOffset(event.offset) }
@@ -1626,21 +1648,23 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
         is PlayerEvent.OnResetSubtitleDefaults -> {
             // Spec 62 H2c: the target is the style the view showed, carried in the event; on the
             // HDR style its colour rows are the HDR ones, so those reset.
+            // Off HDR, Standard (Spec 172 S2, the defaults) writes the six look fields in one edit. The HDR view
+            // cannot use it: Standard would reset the normal text colour, which that view does not show.
             scope.launch {
                 val defaults = SubtitleStyleSettings()
-                playerSettingsDataStore.setSubtitleSize(defaults.size)
                 if (event.hdr) {
+                    playerSettingsDataStore.setSubtitleSize(defaults.size)
                     playerSettingsDataStore.setSubtitleHdrTextColor(defaults.hdrTextColor)
                     playerSettingsDataStore.setSubtitleHdrBrightnessPercent(defaults.hdrBrightnessPercent)
+                    playerSettingsDataStore.setSubtitleBold(defaults.bold)
+                    playerSettingsDataStore.setSubtitleEdgeStyle(defaults.edgeStyle)
+                    playerSettingsDataStore.setSubtitleOutlineColor(defaults.outlineColor)
+                    playerSettingsDataStore.setSubtitleBackgroundColor(defaults.backgroundColor)
                 } else {
-                    playerSettingsDataStore.setSubtitleTextColor(defaults.textColor)
+                    playerSettingsDataStore.setSubtitlePreset(SubtitleStylePreset.STANDARD)
                 }
-                playerSettingsDataStore.setSubtitleBold(defaults.bold)
-                playerSettingsDataStore.setSubtitleEdgeStyle(defaults.edgeStyle)
-                playerSettingsDataStore.setSubtitleOutlineColor(defaults.outlineColor)
                 playerSettingsDataStore.setSubtitleOutlineWidth(defaults.outlineWidth)
                 playerSettingsDataStore.setSubtitleVerticalOffset(defaults.verticalOffset)
-                playerSettingsDataStore.setSubtitleBackgroundColor(defaults.backgroundColor)
             }
         }
         PlayerEvent.OnToggleAspectRatio -> {

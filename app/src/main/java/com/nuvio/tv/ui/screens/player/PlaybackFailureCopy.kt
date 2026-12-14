@@ -68,6 +68,19 @@ internal fun contextFailureStrings(context: android.content.Context) = object : 
 internal object PlaybackFailureCopy {
 
     private const val MIB = 1024L * 1024L
+
+    /** The player's Usenet refusals (PlayerRuntimeControllerUsenet.usenetFailureMessage): the box's title as written. */
+    private val USENET_MESSAGES = listOf(
+        R.string.player_usenet_error_not_found,
+        R.string.player_usenet_error_disabled,
+        R.string.player_usenet_error_setup,
+        R.string.player_usenet_error_private_network,
+        R.string.player_usenet_error_engine_missing,
+        R.string.player_usenet_error_engine_failed,
+        R.string.player_usenet_error_provider,
+        R.string.player_usenet_error_unplayable,
+        R.string.player_usenet_error_busy,
+    )
     private const val MEDIA_TYPE_MAX = 60
     private const val MEDIA_TYPE_PUNCTUATION = "/+-._!#$&^"
 
@@ -86,7 +99,9 @@ internal object PlaybackFailureCopy {
             ?.takeUnless { hideNames }
             ?: s.get(R.string.failure_service_fallback)
         val pickAnother = s.get(R.string.failure_body_pick_another)
-        val (title, body) = when (failure.cause) {
+        // Spec 163 U3c (D28): a Usenet release that did not open says why in its own approved words.
+        val usenet = failure.message.takeIf { message -> USENET_MESSAGES.any { s.get(it) == message } }
+        val (title, body) = if (usenet != null) usenet to pickAnother else when (failure.cause) {
             FailureCause.LINK_EXPIRED -> s.get(R.string.failure_title_link_expired) to s.get(
                 if (tried.isEmpty()) R.string.failure_body_link_expired else R.string.failure_body_link_expired_tried,
                 service

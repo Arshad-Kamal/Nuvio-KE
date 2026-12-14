@@ -1043,8 +1043,8 @@ internal class PlaybackSpeedAwareAudioSink(
     }
 
     /**
-     * DefaultAudioSink's private audioTrack field, read by reflection; proguard-rules.pro keeps
-     * androidx.media3.** in full, so the field name survives R8. Called from the HUD sampler on
+     * DefaultAudioSink's private audioTrack field, read by reflection; proguard-rules.pro keeps this
+     * field by name (Spec 182 S2a), so it survives R8. Called from the HUD sampler on
      * main while the playback thread may release the track, so callers must treat any read off
      * the returned track as fallible. Fails closed only on reflection failure (L2-60): one
      * warning, then null for the rest of the session. Other exceptions propagate to the caller.

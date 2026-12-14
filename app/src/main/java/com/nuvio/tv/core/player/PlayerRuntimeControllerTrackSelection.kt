@@ -632,7 +632,8 @@ internal fun PlayerRuntimeController.rememberAddonSubtitleSelection(subtitle: Su
         id = subtitle.id,
         url = subtitle.url,
         language = PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang),
-        addonName = subtitle.addonName
+        addonName = subtitle.addonName,
+        label = subtitle.label
     )
     rememberExplicitSubtitleSelection(rememberedSelection)
 }
@@ -689,6 +690,7 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
         addonSubtitleId = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.id,
         addonSubtitleUrl = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.url,
         addonSubtitleAddonName = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.addonName,
+        addonSubtitleLabel = (subtitle as? PlayerRuntimeController.RememberedSubtitleSelection.Addon)?.label,
         audioLanguage = audio?.language,
         audioName = audio?.name,
         audioTrackId = audio?.trackId

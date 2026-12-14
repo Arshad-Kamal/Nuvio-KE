@@ -28,7 +28,7 @@ class TvRecommendationManagerTest {
     private val removals = mutableListOf<(String) -> Boolean>()
     private val programBuilder = mockk<ProgramBuilder> {
         every { removeWatchNextRows(capture(removals)) } just Runs
-        every { buildWatchNextProgram(any()) } returns mockk()
+        every { buildWatchNextProgram(any(), any()) } returns mockk()
         every { upsertWatchNextProgram(any(), any()) } just Runs
     }
     private val manager = TvRecommendationManager(context, programBuilder)

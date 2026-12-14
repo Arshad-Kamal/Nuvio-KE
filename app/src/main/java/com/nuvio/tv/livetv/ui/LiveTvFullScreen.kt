@@ -107,7 +107,8 @@ private val PANEL_FADE = Brush.verticalGradient(listOf(Color.Transparent, NuvioP
  * ([LiveTvViewModel.zap]) and show the zap banner for [BANNER_MS]; OK opens the list overlay
  * ([LIST_MS] without a key); Back closes the overlay, else leaves through [onExit]; holding Back
  * swaps to the last channel (Arshad 2026-10-20: a press always leaves, so repeated Backs no longer
- * ping-pong between two channels). Left/Right only show the OSD. Tuning and unavailable
+ * ping-pong between two channels). A quick run of zaps tunes its first channel and the one it stops on, the banner
+ * following each press (Spec 161 D1). Left/Right only show the OSD. Tuning and unavailable
  * reuse the preview's veil and box; Retry takes focus while the channel is unavailable. Open search
  * (Spec 111 D15) keeps the list overlay up until it closes, and zaps move within its results.
  */
@@ -162,7 +163,10 @@ internal fun LiveTvFullScreen(
         when {
             listOpen -> chrome = LiveTvChrome.NONE
             backHeld -> backHeld = false
-            else -> onExit()
+            else -> {
+                viewModel.settleZap()
+                onExit()
+            }
         }
     }
 
@@ -201,8 +205,9 @@ internal fun LiveTvFullScreen(
                     else -> return@onPreviewKeyEvent false
                 }
                 // One zap per press: a held key would start a tune per repeat. Nothing to zap to: the OSD.
+                // A quick run of presses moves the banner and tunes where it stops (Spec 161 D1).
                 if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
-                    show(if (viewModel.zap(step) != null) LiveTvChrome.BANNER else LiveTvChrome.OSD)
+                    show(if (viewModel.zap(step, atRest = true) != null) LiveTvChrome.BANNER else LiveTvChrome.OSD)
                 }
                 true
             }
@@ -216,6 +221,7 @@ internal fun LiveTvFullScreen(
                         if (down && key.repeatCount == 0) okArmed = true
                         if (!down && okArmed) {
                             okArmed = false
+                            viewModel.settleZap() // the list opens on the channel a zap run stopped on
                             show(LiveTvChrome.LIST)
                         }
                         true
@@ -229,6 +235,9 @@ internal fun LiveTvFullScreen(
                     }
                 }
             }
+            // Not focusable under the open list: an unconsumed Back is Compose's focus Exit, which moved
+            // focus from the search field (or a row) up to this root and spent the press (Spec 144 F24).
+            .focusProperties { canFocus = !listOpen }
             .focusable()
     ) {
         if (tune is LiveTuneState.Tuning) LiveTvTuning(tune, viewModel.number(tune.channel.key))
@@ -349,10 +358,10 @@ private fun LiveTvOsd(row: LiveRow, nowMs: Long, timeFormat: DateFormat, clock: 
             color = NuvioPrimitives.white,
             maxLines = 1
         )
-        LiveTvChannelTile(channel = row.channel, size = live.logoSize, radius = live.logoRadius)
+        LiveTvChannelTile(channel = row.channel, size = live.logoSize, radius = live.logoRadius, name = row.shownName)
         Column {
             Text(
-                text = row.channel.shownName,
+                text = row.shownName,
                 style = NuvioTheme.textStyles.episodeName,
                 color = NuvioPrimitives.white,
                 maxLines = 1,
@@ -435,9 +444,9 @@ private fun LiveTvZapBanner(row: LiveRow, last: String?, nowMs: Long, timeFormat
                     maxLines = 1,
                     modifier = Modifier.widthIn(min = 30.dp)
                 )
-                LiveTvChannelTile(channel = row.channel, size = live.bannerLogoSize, radius = live.logoRadius)
+                LiveTvChannelTile(channel = row.channel, size = live.bannerLogoSize, radius = live.logoRadius, name = row.shownName)
                 Text(
-                    text = row.channel.shownName,
+                    text = row.shownName,
                     style = NuvioTheme.textStyles.episodeName,
                     color = NuvioPrimitives.white,
                     maxLines = 1,
@@ -520,7 +529,7 @@ private fun LiveTvListOverlay(
     // Opens on the tuned row; else the selected chip (the field while searching) when the rows do not
     // list it (a focused row would start tuning another channel after the rest).
     val focusTunedRow = suspend {
-        val index = rows.indexOfFirst { it.channel.key == tunedKey }
+        val index = rows.indexOfKey(tunedKey)
         if (index < 0) {
             (if (search != null) fieldRequester else chipRequester).requestFocusAfterFrames()
         } else {

@@ -601,16 +601,10 @@
   <string name="playback_show_loading_status">Εμφάνιση κατάστασης φόρτωσης</string>
   <string name="playback_show_loading_status_sub">Εμφάνιση προόδου βήμα προς βήμα ενώ γίνεται αρχικοποίηση του προγράμματος αναπαραγωγής.</string>
   <string name="player_sync_line">Συγχρονισμός γραμμής</string>
-  <string name="subtitle_timing_press_sync">Πατήστε Συγχρονισμός όταν ακούσετε μια γραμμή διαλόγου.</string>
-  <string name="subtitle_timing_sync_button">Συγχρονισμός</string>
   <string name="subtitle_timing_select_addon_first">Επιλέξτε πρώτα κομμάτι υπότιτλων από πρόσθετο.</string>
   <string name="subtitle_auto_sync_select_addon_track">Επιλέξτε κομμάτι υπότιτλων από πρόσθετο για χρήση Auto Sync.</string>
   <string name="subtitle_auto_sync_applied">Εφαρμόστηκε συγχρονισμός: %1$s</string>
   <string name="subtitle_timing_loading">Φόρτωση γραμμών υπότιτλων…</string>
-  <string name="subtitle_timing_no_lines_found">Δεν βρέθηκαν γραμμές υπότιτλων γύρω από αυτή τη στιγμή.</string>
-  <string name="subtitle_timing_press_back_cancel">Πατήστε Πίσω για ακύρωση</string>
-  <string name="subtitle_timing_captured_at">Καταγράφηκε στο %1$s</string>
-  <string name="subtitle_timing_capturing">Καταγραφή…</string>
   <!-- ParentalGuideOverlay -->
   <string name="parental_nudity">Γυμνό</string>
   <string name="parental_violence">Βία</string>

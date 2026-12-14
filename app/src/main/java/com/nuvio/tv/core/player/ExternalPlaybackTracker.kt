@@ -80,6 +80,8 @@ data class ExternalAutoNextEpisode(
     val nextVideoId: String,
     val nextSeason: Int?,
     val nextEpisode: Int,
+    /** Spec 158: the profile active when the finished episode started; null when unknown (fails closed). */
+    val startedProfileId: Int? = null,
     // Lets the collector skip a value replayed after a config change while still
     // acting on a genuinely new event after a process restart.
     val requestedAtMs: Long = System.currentTimeMillis()
@@ -162,7 +164,8 @@ class ExternalPlaybackTracker @Inject constructor(
     private val playerSettingsDataStore: PlayerSettingsDataStore,
     private val skipIntroRepository: SkipIntroRepository,
     private val torrentService: TorrentService,
-    private val watchCountDataStore: WatchCountDataStore
+    private val watchCountDataStore: WatchCountDataStore,
+    private val profileManager: com.nuvio.tv.core.profile.ProfileManager
 ) {
     companion object {
         private const val TAG = "ExtPlaybackTracker"
@@ -255,6 +258,9 @@ class ExternalPlaybackTracker @Inject constructor(
     var pendingMetadata: ExternalPlaybackMetadata? = null
         private set
 
+    /** Spec 158: who started [pendingMetadata]'s playback; persisted beside it, never cleared (each start overwrites). */
+    private var startedProfileId: Int? = null
+
     val isTracking: Boolean get() = pendingMetadata != null
 
     /**
@@ -277,6 +283,8 @@ class ExternalPlaybackTracker @Inject constructor(
         staleReturnWatchdogJob?.cancel()
         staleReturnWatchdogJob = null
         pendingMetadata = metadata
+        // Spec 158: the mirror may trail a pick by milliseconds; a playback starts seconds after one.
+        startedProfileId = profileManager.storedActiveProfileId.value
         // A manual launch is always fresh; only an auto-launch within the window is a continuation
         // that keeps a user's abort in effect (so one Back press stops a runaway chain).
         val shouldResetAbort = !autoNextNavigationPending &&
@@ -530,6 +538,7 @@ class ExternalPlaybackTracker @Inject constructor(
         }
         if (pendingMetadata == null) {
             Log.d(TAG, "onActivityResult recovered metadata from disk (process was recreated)")
+            startedProfileId = loadPersistedStartedProfileId()
             nextEpisodeSnapshot = loadPersistedNextEpisodeSnapshot()
             autoNextEnabledForPendingLaunch = loadPersistedAutoNextEnabled()
         }
@@ -689,8 +698,13 @@ class ExternalPlaybackTracker @Inject constructor(
             .putInt("episode", m.episode ?: Int.MIN_VALUE)
             .putString("episodeTitle", m.episodeTitle)
             .putString("year", m.year)
+            .putInt("startedProfileId", startedProfileId ?: Int.MIN_VALUE)
             .apply()
     }
+
+    /** Null for data saved before Spec 158 or with no profile loaded: auto-next then fails closed. */
+    private fun loadPersistedStartedProfileId(): Int? =
+        persistedPrefs.getInt("startedProfileId", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
 
     private fun persistAutoNextState(
         snapshot: ExternalNextEpisodeSnapshot,
@@ -875,6 +889,8 @@ class ExternalPlaybackTracker @Inject constructor(
         fun dismissOverlayIfCurrent() {
             if (_autoNextOverlay.value === overlay) _autoNextOverlay.value = null
         }
+        // Read now: a start during the job's lookups would overwrite the field.
+        val startedBy = startedProfileId
 
         autoNextJob?.cancel()
         autoNextJob = scope.launch {
@@ -951,7 +967,8 @@ class ExternalPlaybackTracker @Inject constructor(
                     year = metadata.year,
                     nextVideoId = nextVideoId,
                     nextSeason = nextSeason,
-                    nextEpisode = nextEpisode
+                    nextEpisode = nextEpisode,
+                    startedProfileId = startedBy
                 )
             )
 
@@ -1073,6 +1090,7 @@ class ExternalPlaybackTracker @Inject constructor(
         val recoveredFromDisk = pendingMetadata == null
         val metadata = pendingMetadata ?: loadPersistedMetadata() ?: return
         if (recoveredFromDisk) {
+            startedProfileId = loadPersistedStartedProfileId()
             nextEpisodeSnapshot = loadPersistedNextEpisodeSnapshot()
             autoNextEnabledForPendingLaunch = loadPersistedAutoNextEnabled()
         }

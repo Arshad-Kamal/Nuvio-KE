@@ -56,6 +56,7 @@ import com.nuvio.tv.ui.components.marquee.titleTypeEyebrow
 import com.nuvio.tv.ui.components.posteroptions.PosterOptionsHost
 import com.nuvio.tv.ui.components.trailerpreview.LocalTrailerPreviewEnabled
 import com.nuvio.tv.core.tracking.TrackingProviderDescriptor
+import com.nuvio.tv.core.tracking.TrackingProviderId
 import com.nuvio.tv.ui.screens.detail.formatDayMonth
 import com.nuvio.tv.ui.screens.detail.formatMonth
 import com.nuvio.tv.ui.screens.home.MarqueeHomeSkeleton
@@ -93,7 +94,8 @@ fun LibraryScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val shelfRows = remember(uiState.shelves, context) { libraryShelfRows(context, uiState.shelves) }
+    val listTracker = uiState.libraryTracker?.id
+    val shelfRows = remember(uiState.shelves, listTracker, context) { libraryShelfRows(context, uiState.shelves, listTracker) }
     val isHistory = uiState.isHistory
     // Grouped here against today (read per composition), so a resident Library regroups when it
     // shows again on another day.
@@ -221,7 +223,7 @@ fun LibraryScreen(
     val historyById = remember(uiState.history) { uiState.history.associateBy { it.id } }
     val heroId = heroEntry?.id ?: heroItem?.metaPreview?.id
     val hero = rememberResultsHeroState(
-        settledItem = heroItem,
+        settledItem = rememberLibraryHeroItem(heroItem, viewModel),
         eyebrow = libraryHeroEyebrow(
             item = heroItem,
             entry = heroEntry,
@@ -229,7 +231,8 @@ fun LibraryScreen(
             watched = heroId?.let { historyById[it] },
             watchCount = heroId?.let { uiState.watchCounts?.get(it) } ?: 0,
             today = today,
-            zone = zone
+            zone = zone,
+            tracker = listTracker
         )
     )
     // History's cards say how they were watched in their caption (no tick, stage 7).
@@ -391,6 +394,23 @@ fun LibraryScreen(
 private val NEVER_WATCHED: (MetaPreview) -> Boolean = { false }
 
 /**
+ * Spec 170 F1: [item] for the hero, a title saved with only a poster (MDBList, Simkl) taking its
+ * meta's backdrop. Read from the cache in the settle's own frame (no poster flash); else fetched,
+ * and the hero's crossfade swaps it in. Keyed by the prefetch's id and type, so the cache and its
+ * request are shared.
+ */
+@Composable
+private fun rememberLibraryHeroItem(item: ModernCarouselItem?, viewModel: LibraryViewModel): ModernCarouselItem? {
+    val key = item?.metaPreview?.takeIf { it.landscapeBackdropUrl == null }?.let { it.id to it.rawType }
+    val metaBackdrop = remember(key) { mutableStateOf(key?.let { (id, type) -> viewModel.cachedHeroBackdrop(id, type) }) }
+    LaunchedEffect(key) {
+        val (id, type) = key ?: return@LaunchedEffect
+        if (metaBackdrop.value == null) metaBackdrop.value = viewModel.heroBackdrop(id, type)
+    }
+    return remember(item, metaBackdrop.value) { item?.withMetaBackdrop(metaBackdrop.value) }
+}
+
+/**
  * The hero eyebrow (stages 1, 3, 7; U4, U15, U1): the title's type eyebrow, its tracker list
  * ("Plan to watch", Spec 106 G1), when it was added ("Added 2 Oct"), then its watch fact ([libraryWatchFact]) once [watchFactLoaded]. Null without a
  * settled card (the hero then draws nothing).
@@ -403,12 +423,13 @@ private fun libraryHeroEyebrow(
     watched: LibraryHistoryEntry?,
     watchCount: Int,
     today: LocalDate,
-    zone: ZoneId
+    zone: ZoneId,
+    tracker: TrackingProviderId?
 ): String? {
     val preview = item?.heroPreview ?: return null
     val type = preview.apiType?.let { titleTypeEyebrow(it, preview.isSeries, preview.seasonCount, preview.status) }
     val context = LocalContext.current
-    val list = entry?.trackerList?.let { libraryTrackerListLabel(context, it) }
+    val list = entry?.trackerList?.let { libraryTrackerListLabel(context, it, tracker) }
     val addedAt = entry?.listedAt?.takeIf { it > 0L }
     val added = addedAt?.let {
         stringResource(R.string.library_hero_added, formatDayMonth(Instant.ofEpochMilli(it).atZone(zone).toLocalDate()))

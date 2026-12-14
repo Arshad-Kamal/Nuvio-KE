@@ -31,7 +31,7 @@ class BackupExportTest {
     private val filesDir = File(root, "files").apply { mkdirs() }
     private val target = File(root, "out.tmp")
     private val sharedPrefs = mapOf("app_locale" to mapOf("tag" to "en"))
-    private val snapshot = BackupSnapshot(filesDir) { sharedPrefs[it].orEmpty() }
+    private val snapshot = BackupSnapshot(filesDir, { sharedPrefs[it].orEmpty() })
     private val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9)
 
     @After

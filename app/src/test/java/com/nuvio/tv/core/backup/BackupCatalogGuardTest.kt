@@ -60,6 +60,8 @@ class BackupCatalogGuardTest {
         "ManualBackups.kt" to "getExternalFilesDir",
         // Spec 135: a copy of a bundled raw font (rewritten from the APK when it changes), not user data.
         "SubtitleTypefaces.kt" to "noBackupFilesDir",
+        // Spec 172 S1: the same for the built-in subtitle fonts (rewritten from the APK when it changes).
+        "BuiltInSubtitleFonts.kt" to "noBackupFilesDir",
     )
 
     private enum class Origin { FEATURE, DATASTORE, SHARED_PREFS, OTHER }

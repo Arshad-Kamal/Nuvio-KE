@@ -1048,14 +1048,8 @@
     <string name="stream_filter_all">Wszystkie</string>
     <string name="subtitle_auto_sync_applied">Synchronizacja zastosowana: %1$s</string>
     <string name="subtitle_auto_sync_select_addon_track">Wybierz ścieżkę napisów z dodatku, aby użyć Auto Sync.</string>
-    <string name="subtitle_timing_captured_at">Przechwycono o %1$s</string>
-    <string name="subtitle_timing_capturing">Przechwytywanie…</string>
     <string name="subtitle_timing_loading">Ładowanie linii napisów…</string>
-    <string name="subtitle_timing_no_lines_found">Nie znaleziono linii napisów w okolicy tego momentu.</string>
-    <string name="subtitle_timing_press_back_cancel">Naciśnij Wstecz, aby anulować</string>
-    <string name="subtitle_timing_press_sync">Naciśnij Synchronizuj, gdy usłyszysz linię dialogową.</string>
     <string name="subtitle_timing_select_addon_first">Najpierw wybierz ścieżkę napisów z dodatku.</string>
-    <string name="subtitle_timing_sync_button">Synchronizuj</string>
     <string name="tmdb_entity_error_load">Nie udało się załadować elementu TMDB</string>
     <string name="tmdb_entity_error_load_named">Nie udało się załadować %1$s</string>
     <string name="tmdb_error_collection_not_found">Nie znaleziono kolekcji TMDB</string>

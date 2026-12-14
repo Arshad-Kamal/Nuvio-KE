@@ -22,11 +22,14 @@ import kotlin.io.encoding.Base64
  * So one never-opened damaged file cannot make every export, and with it every restore's pre-restore
  * copy, fail (Spec 101 S3).
  *
- * [filesDir] is the app's `files/`; [sharedPrefs] returns a SharedPreferences file's values by name.
+ * [filesDir] is the app's `files/`; [sharedPrefs] returns a SharedPreferences file's values by name;
+ * [deviceSealed] opens the one store this TV seals with its own key (Spec 163 B1b). Without it, that store's
+ * values fail the export as an unknown value type.
  */
 internal class BackupSnapshot(
     private val filesDir: File,
     private val sharedPrefs: (String) -> Map<String, *>,
+    private val deviceSealed: DeviceSealedStore? = null,
 ) {
     /**
      * One entry per catalog store in [groups]: a prefs store for every profile in [profileIds] (per-profile
@@ -78,7 +81,9 @@ internal class BackupSnapshot(
                 null
             }
         }
-        return prefs?.let { values(it.asMap().mapKeys { (key, _) -> key.name }, store.id) }
+        val raw = prefs?.asMap()?.mapKeys { (key, _) -> key.name } ?: return null
+        val sealed = deviceSealed?.takeIf { it.storeId == store.id }
+        return if (sealed == null || raw.isEmpty()) values(raw, store.id) else sealed.open(raw)
     }
 
     /** Null when [file] does not exist; throws [CorruptionException] when it does not parse. */

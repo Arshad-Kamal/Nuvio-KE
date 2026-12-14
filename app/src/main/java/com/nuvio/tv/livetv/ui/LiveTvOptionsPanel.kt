@@ -135,7 +135,7 @@ private fun OptionsPage(
     val pick by viewModel.player.stream.collectAsState()
     val health by viewModel.streamHealth.collectAsState()
     val favorites by viewModel.favoriteKeys.collectAsState()
-    PanelEyebrow(text = row.channel.shownName + FACT_SEPARATOR + stringResource(R.string.live_tv_channel_number, row.number))
+    PanelEyebrow(text = row.shownName + FACT_SEPARATOR + stringResource(R.string.live_tv_channel_number, row.number))
     val favorite = key in favorites
     PlayerPanelRow(
         title = stringResource(if (favorite) R.string.live_tv_favorite_remove else R.string.live_tv_favorite_add),
@@ -233,7 +233,7 @@ private fun ColumnScope.GuidePage(
     firstRow: FocusRequester,
     onPick: (EpgRef?) -> Unit
 ) {
-    PanelEyebrow(text = stringResource(R.string.live_tv_choose_guide_title, row.channel.shownName))
+    PanelEyebrow(text = stringResource(R.string.live_tv_choose_guide_title, row.shownName))
     if (guide?.loading == true) {
         // Nothing to pick until the guides are matched (D5); not focusable, Back leaves as usual.
         LiveTvGuideLoadingLine(modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp))

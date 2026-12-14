@@ -266,9 +266,12 @@ internal fun PlayerRuntimeController.renderSidecarCuesAtCurrentPosition() {
         if (currentPlayerSettings.subtitleStyle.stripSdh) SubtitleSdhFilter.filterCues(sanitized) else sanitized
     }
     val merged = PlayerSubtitleUtils.mergeOverlappingCues(active)
-    val signature = activeCueSignature(merged)
+    // Spec 172 S4: the Outline width level joins the signature, so a width change redraws within one tick.
+    val outlineLevel = currentPlayerSettings.subtitleStyle.exoOutlineWidthLevel()
+    val signature = 31L * activeCueSignature(merged) + (outlineLevel ?: 0)
     if (signature == lastSidecarCueSignature) return
     lastSidecarCueSignature = signature
+    val styled = merged.map { it.withOutlineWidth(outlineLevel) }
     val currentKey = activeSidecarSubtitleKey ?: return
     val currentGeneration = activeSidecarGeneration
     postToSubtitleView { view ->
@@ -278,7 +281,7 @@ internal fun PlayerRuntimeController.renderSidecarCuesAtCurrentPosition() {
             activeSidecarSubtitleKey == currentKey &&
             activeSidecarGeneration == currentGeneration
         ) {
-            view.setCues(merged)
+            view.setCues(styled)
         }
     }
 }

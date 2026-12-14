@@ -585,16 +585,10 @@
     <string name="playback_show_loading_status">Afficher l’état de chargement</string>
     <string name="playback_show_loading_status_sub">Afficher la progression étape par étape pendant l’initialisation du lecteur.</string>
     <string name="player_sync_line">Synchroniser la ligne</string>
-    <string name="subtitle_timing_press_sync">Appuyez sur « Synchroniser » quand vous entendez une réplique.</string>
-    <string name="subtitle_timing_sync_button">Synchroniser</string>
     <string name="subtitle_timing_select_addon_first">Sélectionnez d’abord une piste de sous-titres d’addon.</string>
     <string name="subtitle_auto_sync_select_addon_track">Sélectionnez une piste de sous-titres d’addon pour utiliser la synchronisation automatique.</string>
     <string name="subtitle_auto_sync_applied">Synchronisation appliquée : %1$s</string>
     <string name="subtitle_timing_loading">Chargement des lignes de sous-titres…</string>
-    <string name="subtitle_timing_no_lines_found">Aucune ligne de sous-titre trouvée autour de ce moment.</string>
-    <string name="subtitle_timing_press_back_cancel">Appuyez sur « Retour » pour annuler</string>
-    <string name="subtitle_timing_captured_at">Capturé à %1$s</string>
-    <string name="subtitle_timing_capturing">Capture…</string>
 
     <!-- ParentalGuideOverlay -->
     <string name="parental_nudity">Nudité</string>

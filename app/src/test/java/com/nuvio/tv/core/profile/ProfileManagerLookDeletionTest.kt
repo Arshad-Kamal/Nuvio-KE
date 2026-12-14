@@ -69,4 +69,35 @@ class ProfileManagerLookDeletionTest {
         deleted.forEach { assertFalse(it.name, it.exists()) }
         kept.forEach { assertTrue(it.name, it.exists()) }
     }
+
+    @Test
+    fun `deleting a profile deletes its calendar cache and leaves other profiles untouched`() = runTest {
+        val filesDir = tmpFolder.newFolder("files_calendar")
+        val calendarDir = File(filesDir, "calendar").apply { mkdirs() }
+        val deletedCalendar = File(calendarDir, "simkl_calendar_3.json").apply { writeText("{}") }
+        val keptCalendar = File(calendarDir, "simkl_calendar_2.json").apply { writeText("{}") }
+
+        val profiles = listOf(
+            UserProfile(id = 1, name = "Arshad", avatarColorHex = "#1E88E5"),
+            UserProfile(id = 2, name = "Sara", avatarColorHex = "#C2185B"),
+            UserProfile(id = 3, name = "Kids", avatarColorHex = "#43A047")
+        )
+        val store = mockk<ProfileDataStore>(relaxed = true)
+        every { store.profilesList } returns flowOf(profiles)
+        every { store.activeProfileId } returns flowOf(1)
+        every { store.hasEverSelectedProfile } returns flowOf(true)
+        every { store.rememberLastProfileEnabled } returns flowOf(false)
+        val factory = mockk<ProfileDataStoreFactory>(relaxed = true)
+        val context = mockk<Context>()
+        every { context.filesDir } returns filesDir
+        every { context.getString(any(), *anyVararg()) } returns "Profile 1"
+        val contentFilters = mockk<ProfileContentFilterStore>(relaxed = true)
+        val manager = ProfileManager(store, factory, context, contentFilters)
+        manager.profiles.first { list -> list.any { it.id == 3 } }
+
+        assertTrue(manager.deleteProfile(3))
+
+        assertFalse(deletedCalendar.name, deletedCalendar.exists())
+        assertTrue(keptCalendar.name, keptCalendar.exists())
+    }
 }

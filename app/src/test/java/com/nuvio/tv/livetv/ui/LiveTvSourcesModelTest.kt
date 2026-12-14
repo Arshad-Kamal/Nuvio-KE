@@ -112,6 +112,21 @@ class LiveTvSourcesModelTest {
     }
 
     @Test
+    fun `an addon channel whose streams taught it a service suggests that service's guide`() {
+        // Spec 176 G1: the Pluto addon's channels carry no stream URL until tuned, so the learned id is
+        // what Sources' suggestion can read.
+        val tuned = Channel(
+            key = "a#st:pbs|PBS Nature", sourceId = "a", name = "PBS Nature",
+            streams = emptyList(), learnedProviderIds = listOf("plu-5ddbf866b1862a0009a0648e")
+        )
+        assertEquals(
+            listOf("pluto"),
+            LiveTvSourcesModel.presetSuggestions(listOf(src("a")), listOf(tuned)).map { it.preset.key }
+        )
+        assertEquals(emptyList<PresetSuggestion>(), LiveTvSourcesModel.presetSuggestions(listOf(src("a")), listOf(tuned.copy(learnedProviderIds = null))))
+    }
+
+    @Test
     fun `a country preset is suggested while listed channels come from it and none of its guides is added`() {
         val m = LiveTvSourcesModel
         val sources = listOf(src("p"), src("q"))

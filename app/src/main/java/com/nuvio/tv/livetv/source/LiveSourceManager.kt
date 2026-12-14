@@ -226,8 +226,12 @@ class LiveSourceManager internal constructor(
      */
     suspend fun loadChannels() {
         store.load()
-        channels.load()
-        metadata.load()
+        coroutineScope {
+            val channelsLoad = async { channels.load() }
+            val metadataLoad = async { metadata.load() }
+            channelsLoad.await()
+            metadataLoad.await()
+        }
         retireGuides()
         if (!loginsSwept) sweepLogins()
     }
@@ -927,15 +931,25 @@ class LiveSourceManager internal constructor(
      * that like a failed stream. Spec 147 F27: [channel] may be a screen's stale copy, so its source
      * and its current streams are read here: a removed source's channel throws [SOURCE_GONE] whatever
      * its kind (its stored Xtream URL carries the login), and an edited login's channel plays its
-     * new URL, not the copy's.
+     * new URL, not the copy's. What the answered URLs say about the channel's guide id is kept for the
+     * matcher (Spec 176 G1), and a failed write of that never fails the tune.
      */
     suspend fun streamsFor(channel: Channel): List<LiveStream> {
         val source = store.get(channel.sourceId) ?: throw SourceFetchException(SOURCE_GONE)
         val providerId = channel.providerId ?: return channels.latest()
             .firstOrNull { it.key == channel.key && it.sourceId == channel.sourceId }?.streams
             ?: throw SourceFetchException(SOURCE_GONE)
-        return withTimeoutOrNull(STREAM_LOOKUP_MS) { stremio.streams(source.url, providerId) }
+        val streams = withTimeoutOrNull(STREAM_LOOKUP_MS) { stremio.streams(source.url, providerId) }
             ?: throw SourceFetchException("Addon did not answer")
+        val tokens = ChannelIdentity.providerTokens(streams)
+        if (tokens.isNotEmpty()) {
+            try {
+                channels.learnProviderIds(channel.key, tokens)
+            } catch (e: IOException) {
+                logFailure("learn provider ids", e)
+            }
+        }
+        return streams
     }
 
     private suspend fun save(source: LiveSource, loaded: Loaded, publish: Boolean = true) = when (loaded) {
@@ -1249,14 +1263,14 @@ class LiveSourceManager internal constructor(
 
         /**
          * Spec 92 W2: how far before local midnight a guide parse starts, the largest positive guide shift
-         * among [channels] (`tvg-shift`, [GuideShift.of] with each source's header shift), 0 for none. A
+         * among [channels] ([GuideShift.lookBackOf]: `tvg-shift` with each source's header shift, a "+1" channel's hour), 0 for none. A
          * channel shifted +N h shows the guide's programme from N h ago, so after local midnight its
          * current programme is yesterday's in guide time; without these hours it showed nothing. At most
-         * [GuideShift]'s 24 h. Read at parse time: a shift added later counts from the next guide refresh.
+         * [GuideShift]'s 24 h, 25 for a "+1" channel. Read at parse time: a shift added later counts from the next guide refresh.
          */
         internal fun guideLookBackMs(channels: List<Channel>, sources: List<LiveSource>): Long {
             val headers = GuideShift.headerShifts(sources.associate { it.id to it.playlistAttrs })
-            return channels.maxOfOrNull { GuideShift.of(it, headers[it.sourceId] ?: 0L) }?.coerceAtLeast(0L) ?: 0L
+            return channels.maxOfOrNull { GuideShift.lookBackOf(it, headers[it.sourceId] ?: 0L) }?.coerceAtLeast(0L) ?: 0L
         }
 
         /** Where a guide parse's window starts: [dayStartMs] ([dayWindow]'s start) less [lookBackMs]. */

@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.core.tracking.TrackingListStatus
+import com.nuvio.tv.core.tracking.TrackingProviderId
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.ui.components.marquee.FACT_SEPARATOR
 import com.nuvio.tv.ui.screens.detail.formatDayMonth
@@ -67,23 +68,33 @@ internal data class LibraryShelfRow(
     val isHidden: Boolean get() = restoreKeys.isNotEmpty()
 }
 
-/** A tracker list's name (Simkl's, Spec 106 G1): the shelf title and the hero eyebrow's list. */
-internal fun libraryTrackerListLabel(context: Context, list: TrackingListStatus): String = context.getString(
-    when (list) {
-        TrackingListStatus.WATCHING -> R.string.library_list_watching
-        TrackingListStatus.PLAN_TO_WATCH -> R.string.library_list_plan_to_watch
-        TrackingListStatus.ON_HOLD -> R.string.library_list_on_hold
-        TrackingListStatus.COMPLETED -> R.string.library_list_completed
-        TrackingListStatus.DROPPED -> R.string.library_list_dropped
-    }
-)
+/**
+ * A tracker list's name as [tracker] calls it (Simkl's, Spec 106 G1; WeTrakr's Waiting and Watched, Spec 166 G1): the
+ * shelf title and the hero eyebrow's list.
+ */
+internal fun libraryTrackerListLabel(context: Context, list: TrackingListStatus, tracker: TrackingProviderId? = null): String =
+    context.getString(
+        when (list) {
+            TrackingListStatus.WATCHING -> R.string.library_list_watching
+            TrackingListStatus.WAITING -> R.string.library_list_waiting
+            TrackingListStatus.PLAN_TO_WATCH -> R.string.library_list_plan_to_watch
+            TrackingListStatus.ON_HOLD -> R.string.library_list_on_hold
+            TrackingListStatus.COMPLETED ->
+                if (tracker == TrackingProviderId.WETRAKR) R.string.library_shelf_watched else R.string.library_list_completed
+            TrackingListStatus.DROPPED -> R.string.library_list_dropped
+        }
+    )
 
 /**
  * [shelves] as Marquee rows: the shelf title with its count as the row's small suffix (Recently
  * added: "N this month"), one card per title keyed by shelf + title. Cards build vertical; the band
  * applies the Card shape row rule.
  */
-internal fun libraryShelfRows(context: Context, shelves: List<LibraryShelf>): List<LibraryShelfRow> =
+internal fun libraryShelfRows(
+    context: Context,
+    shelves: List<LibraryShelf>,
+    tracker: TrackingProviderId? = null
+): List<LibraryShelfRow> =
     shelves.mapIndexed { index, shelf ->
         val count = shelf.entries.size
         val title = when (shelf.kind) {
@@ -93,7 +104,7 @@ internal fun libraryShelfRows(context: Context, shelves: List<LibraryShelf>): Li
             LibraryShelfKind.SERIES -> context.getString(R.string.type_series_plural)
             LibraryShelfKind.GENRE -> localizedGenreLabel(context, shelf.genre.orEmpty())
             LibraryShelfKind.WATCHED -> context.getString(R.string.library_shelf_watched)
-            LibraryShelfKind.TRACKER_LIST -> shelf.trackerList?.let { libraryTrackerListLabel(context, it) }.orEmpty()
+            LibraryShelfKind.TRACKER_LIST -> shelf.trackerList?.let { libraryTrackerListLabel(context, it, tracker) }.orEmpty()
         }
         val suffix = if (shelf.kind == LibraryShelfKind.RECENTLY_ADDED) {
             context.getString(R.string.library_shelf_recent_count, count)
@@ -257,6 +268,14 @@ internal fun libraryCard(rowKey: String, entry: LibraryEntry): ModernCarouselIte
         useLandscapePosters = false,
         occurrence = 0
     ).copy(key = "$rowKey|${entry.typeKey()}:${entry.id}")
+
+/**
+ * Spec 170 F1: the hero's copy of a card with no landscape art of its own (MDBList and Simkl save only a
+ * poster) takes its meta's [metaBackdrop]; with none either, the card is unchanged (its poster, Spec 121).
+ */
+internal fun ModernCarouselItem.withMetaBackdrop(metaBackdrop: String?): ModernCarouselItem =
+    if (metaBackdrop.isNullOrBlank() || metaPreview?.landscapeBackdropUrl != null) this
+    else copy(heroPreview = heroPreview.copy(backdrop = metaBackdrop))
 
 /** A shelf with this many titles ends in a See all tile (u7 stage 4; Search's rule). */
 internal const val LIBRARY_SEE_ALL_MIN_TITLES = 15

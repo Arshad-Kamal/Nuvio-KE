@@ -77,7 +77,7 @@ internal class DetailFilterGate private constructor(
     }
 }
 
-/** What the content filter judges of a Detail title: as a catalog card would carry it (id, type, name, description, genres). */
+/** What the content filter judges of a Detail title: as a catalog card would carry it (id, type, name, description, genres, IMDb id). */
 private fun Meta.filterSubject() = MetaPreview(
     id = id,
     type = type,
@@ -90,5 +90,6 @@ private fun Meta.filterSubject() = MetaPreview(
     description = description,
     releaseInfo = null,
     imdbRating = null,
-    genres = genres
+    genres = genres,
+    imdbId = imdbId
 )

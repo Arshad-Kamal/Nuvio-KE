@@ -577,16 +577,10 @@
     <string name="playback_show_loading_status">Prikaži stanje nalaganja</string>
     <string name="playback_show_loading_status_sub">Prikaži napredek po korakih med inicializacijo predvajalnika.</string>																	
 	<string name="player_sync_line">Uskladi vrstico</string>
-    <string name="subtitle_timing_press_sync">Pritisnite »Uskladi«, ko zaslišite izgovorjeno vrstico.</string>
-    <string name="subtitle_timing_sync_button">Uskladi</string>
     <string name="subtitle_timing_select_addon_first">Najprej izberite vrstico podnapisov iz dodatka.</string>
     <string name="subtitle_auto_sync_select_addon_track">Izberite vrstico podnapisov iz dodatka za uporabo samodejne uskladitve.</string>
     <string name="subtitle_auto_sync_applied">Uskladitev uveljavljena: %1$s</string>
     <string name="subtitle_timing_loading">Nalaganje vrstic podnapisov…</string>
-    <string name="subtitle_timing_no_lines_found">Okoli tega trenutka ni bilo mogoče najti nobene vrstice podnapisov.</string>
-    <string name="subtitle_timing_press_back_cancel">Pritisnite »Nazaj« za preklic</string>
-    <string name="subtitle_timing_captured_at">Zajeto ob %1$s</string>
-    <string name="subtitle_timing_capturing">Zajemanje…</string>	  
 	<!-- ParentalGuideOverlay -->													   
 	<string name="parental_nudity">Gola vsebina</string>
     <string name="parental_violence">Nasilje</string>

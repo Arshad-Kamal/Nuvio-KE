@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.player.autosync
 
+import com.nuvio.tv.core.util.WHITESPACE_RUN
+
 internal object SubtitleLanguageMatching {
     internal val BRAZILIAN_TAGS = listOf(
         "pt-br", "pt_br", "pob", "brazilian", "brazil", "brasil", "brasileiro", " br", "(br)",
@@ -238,7 +240,7 @@ internal object SubtitleLanguageMatching {
             .replace('-', ' ')
             .replace('.', ' ')
             .replace('/', ' ')
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_RUN, " ")
             .trim()
 
         fun containsAny(vararg values: String): Boolean = values.any { value ->
