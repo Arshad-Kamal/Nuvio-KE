@@ -228,6 +228,13 @@ class LibraryShelvesTest {
     }
 
     @Test
+    fun `equal titles sort by id both ways, a nameless one by its id`() {
+        val entries = listOf(entry("b", name = "The Same"), entry("z", name = ""), entry("a", name = "Same"))
+        assertEquals(listOf("a", "b", "z"), sortLibraryEntries(entries, LibrarySortOption.TITLE_ASC, emptyMap()).map { it.id })
+        assertEquals(listOf("z", "a", "b"), sortLibraryEntries(entries, LibrarySortOption.TITLE_DESC, emptyMap()).map { it.id })
+    }
+
+    @Test
     fun `added sorts order by add date both ways`() {
         val entries = listOf(entry("a", addedAt = 2L), entry("b", addedAt = 3L), entry("c", addedAt = 1L))
         assertEquals(listOf("b", "a", "c"), sortLibraryEntries(entries, LibrarySortOption.ADDED_DESC, emptyMap()).map { it.id })

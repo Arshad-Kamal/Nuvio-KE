@@ -56,6 +56,11 @@ data class Channel(
      * ...); null when none. Later feeds' differing values are not kept, like their names and logos.
      */
     val attrs: Map<String, String>? = null,
+    /**
+     * True when the source itself marks it adult (Xtream `is_adult`): `ChannelEnricher` sets [nsfw] from
+     * it. Null when not, so an unmarked channel's cache entry gains no bytes.
+     */
+    val adult: Boolean? = null,
     // Filled in memory from iptv-org metadata (`ChannelEnricher`), never by a source or the cache.
     /** iptv-org category ids (`sports`, `news`, ...). */
     @Transient val categories: List<String> = emptyList(),

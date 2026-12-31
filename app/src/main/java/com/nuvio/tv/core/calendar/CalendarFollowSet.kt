@@ -32,7 +32,9 @@ data class FollowedSeries(
     val imdbId: String?,
     val tmdbId: Long?,
     val fromLibrary: Boolean,
-    val trackerList: TrackingListStatus?
+    val trackerList: TrackingListStatus?,
+    /** The library entry's genres, for the content filter; empty for a history-only series. */
+    val genres: List<String> = emptyList()
 )
 
 /**
@@ -40,7 +42,7 @@ data class FollowedSeries(
  * Calendar (Spec 175 C1).
  *
  * Rules:
- * - Series only (`type` / `contentType` is `"series"` or `"tv"`, case-insensitive).
+ * - Series only (`type` / `contentType` is `"series"`, `"tv"` or `"anime"`, case-insensitive).
  * - Excludes `DROPPED` and `ON_HOLD` tracker lists unconditionally, and `PLAN_TO_WATCH` when
  *   [includePlanToWatch] is `false`. Excluded library series are never re-added from watch history.
  * - Library series are ordered by tracker status (`WATCHING`, `WAITING`, `COMPLETED`, then
@@ -220,7 +222,8 @@ fun buildCalendarFollowSet(
             imdbId = candidate.imdbId,
             tmdbId = candidate.tmdbId,
             fromLibrary = true,
-            trackerList = candidate.entry.trackerList
+            trackerList = candidate.entry.trackerList,
+            genres = candidate.entry.genres
         )
     }
 
@@ -367,7 +370,8 @@ private fun isExcludedTrackerStatus(
 private fun isCalendarSeriesType(type: String?): Boolean {
     val normalized = type?.trim() ?: return false
     return normalized.equals("series", ignoreCase = true) ||
-        normalized.equals("tv", ignoreCase = true)
+        normalized.equals("tv", ignoreCase = true) ||
+        normalized.equals("anime", ignoreCase = true)
 }
 
 internal fun normalizeContentIdKey(contentId: String): String =

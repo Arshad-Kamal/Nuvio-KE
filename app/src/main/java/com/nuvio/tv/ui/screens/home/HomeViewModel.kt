@@ -43,6 +43,7 @@ import com.nuvio.tv.ui.components.toCompletedProgress
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -84,7 +85,7 @@ class HomeViewModel @Inject constructor(
     internal val prefetchSelectionSupplier: com.nuvio.tv.core.stream.PrefetchSelectionSupplier,
     internal val homeRefreshSignal: com.nuvio.tv.core.util.HomeRefreshSignal,
     val posterOptions: com.nuvio.tv.ui.components.posteroptions.PosterOptionsController,
-    activeRatingCap: com.nuvio.tv.core.profile.ActiveRatingCap,
+    internal val activeRatingCap: com.nuvio.tv.core.profile.ActiveRatingCap,
     internal val activeContentFilter: com.nuvio.tv.core.contentfilter.ActiveContentFilter,
     internal val titleTagLookup: com.nuvio.tv.core.contentfilter.TitleTagLookup,
     private val scoutHomeRow: com.nuvio.tv.core.scout.ScoutHomeRow,
@@ -100,6 +101,7 @@ class HomeViewModel @Inject constructor(
         private const val MAX_CATALOG_LOAD_CONCURRENCY = 5
         internal const val EXTERNAL_META_PREFETCH_FOCUS_DEBOUNCE_MS = 220L
         internal const val EXTERNAL_META_PREFETCH_ADJACENT_DEBOUNCE_MS = 120L
+        private const val TRAILER_PREVIEW_MISS_TTL_MS = 5 * 60 * 1000L
         private const val MAX_ENRICHMENT_CACHE_SIZE = 64
         private const val MAX_PREFETCH_CACHE_SIZE = 64
         private const val MAX_CW_CACHE_SIZE = 64
@@ -303,6 +305,13 @@ class HomeViewModel @Inject constructor(
     internal var disabledHomeCatalogKeys: Set<String> = emptySet()
     internal var followAddonsOrderEnabled: Boolean = false
     internal var customCatalogTitles: Map<String, String> = emptyMap()
+    // Completed by the first read of each stored value above (awaitHomeCatalogPreferences).
+    internal val homeCatalogOrderRead = CompletableDeferred<Unit>()
+    internal val disabledHomeCatalogsRead = CompletableDeferred<Unit>()
+    internal val followAddonsOrderRead = CompletableDeferred<Unit>()
+    internal val customCatalogTitlesRead = CompletableDeferred<Unit>()
+    internal val homeCatalogPreferenceReads =
+        listOf(homeCatalogOrderRead, disabledHomeCatalogsRead, followAddonsOrderRead, customCatalogTitlesRead)
     /**
      * Spec 105 S5b1, Spec 166 W3e: every tracker list key Home may order, per tracker (its rows' addon id: MDBList's
      * watchlist then index, WeTrakr's index); their rows sit in [catalogsMap].
@@ -318,6 +327,7 @@ class HomeViewModel @Inject constructor(
     internal var homeDrawFilter: HomeDrawFilter? = null
     private var catalogRowsDirty = false
     internal var hasRenderedFirstCatalog = false
+    /** Limits the catalog network calls of Home's loads; a row stored on disk is read without a permit. */
     internal val catalogLoadSemaphore = Semaphore(MAX_CATALOG_LOAD_CONCURRENCY)
     internal val pendingCatalogLoads = PendingCatalogLoads()
     internal val activeCatalogLoadJobs = mutableSetOf<Job>()
@@ -327,15 +337,14 @@ class HomeViewModel @Inject constructor(
     // The title [trailerPreviewJob] looks up: meaningful only while that job is active (not
     // cleared on completion). Main-only.
     internal var trailerPreviewPendingItemId: String? = null
-    internal val trailerPreviewNegativeCache = mutableSetOf<String>()
+    /** Titles whose preview lookup just came back empty; [TrailerService] remembers a real "no trailer" for longer. */
+    internal val trailerPreviewNegativeCache = ExpiringIds(TRAILER_PREVIEW_MISS_TTL_MS)
     internal val trailerPreviewUrlsState = mutableStateMapOf<String, String>()
     internal val trailerPreviewAudioUrlsState = mutableStateMapOf<String, String>()
     internal var activeTrailerPreviewItemId: String? = null
     internal var trailerPreviewJob: Job? = null
     internal val modernCarouselRowBuildCache = ModernCarouselRowBuildCache()
     internal val prefetchedExternalMetaIds: MutableSet<String> = Collections.newSetFromMap(createLruMap(MAX_PREFETCH_CACHE_SIZE))
-    internal val backgroundMetaPrefetchedIds: MutableSet<String> = Collections.newSetFromMap(createLruMap(MAX_PREFETCH_CACHE_SIZE))
-    internal val externalMetaPrefetchInFlightIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val cwMetaCache: MutableMap<String, CwMetaSummary?> = createLruMap(MAX_CW_CACHE_SIZE)
     internal val cwMetaNegativeCacheTimestamps: MutableMap<String, Long> = createLruMap(MAX_CW_CACHE_SIZE)
     /** cwMetaCache key → wall-clock ms when that episode list is fetched again (Spec 36 S11). */
@@ -465,7 +474,7 @@ class HomeViewModel @Inject constructor(
                 ) { items, resolved, _ -> items.takeIf { resolved } }
                     .collect { items ->
                         if (items == null) tvRecommendationManager.onContinueWatchingReset()
-                        else tvRecommendationManager.publishContinueWatching(items)
+                        else tvRecommendationManager.publishContinueWatching(items, profileManager.storedActiveProfileId.value)
                     }
             }
 
@@ -789,16 +798,17 @@ class HomeViewModel @Inject constructor(
         if (catalogUpdateJob?.isActive == true) return
         catalogUpdateJob = viewModelScope.launch {
             while (catalogRowsDirty) {
+                delay(catalogUpdateDebounceMs(noRowsYet = !hasRenderedFirstCatalog, pending = pendingCatalogLoads.count))
+                // Cleared before the pass snapshots state, so a later arrival gets its own pass.
+                catalogRowsDirty = false
+                // Read after the wait: the first rows often arrive while the placeholders' pass waits.
                 val firstRender = !hasRenderedFirstCatalog && hasAnyCatalogRows()
                 if (firstRender) {
                     hasRenderedFirstCatalog = true
                     StartupLatencyTrace.mark("first_catalog_rendered")
                 }
-                delay(catalogUpdateDebounceMs(firstRender, pendingCatalogLoads.count))
-                // Cleared before the pass snapshots state, so a later arrival gets its own pass.
-                catalogRowsDirty = false
                 updateCatalogRows()
-                // Spec 69 M1: the first rows reach the UI state here, after the debounce above.
+                // Spec 69 M1: the first rows reach the UI state here, after the pass above.
                 if (firstRender) StartupLatencyTrace.mark("first_catalog_published")
             }
         }

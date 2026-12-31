@@ -126,7 +126,7 @@ class StoreReadFlowsTest {
         watched.markAsWatched(WatchedItem(contentId = "tt1", contentType = "movie", title = "One", watchedAt = 1L))
         val seen = emissionsOf(watched.allItems) {
             watched.setDeltaState(5L)
-            watched.setLastSuccessfulPushMs(9L)
+            watched.markSent(watched.unsentItems())
             watched.markAsWatched(WatchedItem(contentId = "tt2", contentType = "movie", title = "Two", watchedAt = 2L))
         }
         assertEquals(listOf(listOf("tt1"), listOf("tt1", "tt2")), seen.map { list -> list.map { it.contentId }.sorted() })

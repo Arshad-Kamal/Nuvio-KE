@@ -169,8 +169,9 @@ fun ProfileBackgroundPicker(
             }
         }
         bundledBackgrounds.forEach { background ->
+            val name = stringResource(background.nameRes)
             ProfileBackgroundItem(
-                label = background.displayName,
+                label = name,
                 pick = ProfileBackgroundPick.Local(ProfileLookPick.Bundled(background.slug)),
                 selected = selected,
                 onFocused = latestOnPickFocused,
@@ -178,7 +179,7 @@ fun ProfileBackgroundPicker(
             ) {
                 BundledBackgroundImage(
                     background = background,
-                    contentDescription = background.displayName,
+                    contentDescription = name,
                     modifier = Modifier.fillMaxSize()
                 )
             }

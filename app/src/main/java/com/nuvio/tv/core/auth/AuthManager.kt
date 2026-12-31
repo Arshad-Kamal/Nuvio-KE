@@ -31,8 +31,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,6 +89,23 @@ class AuthManager @Inject constructor(
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
+
+    /**
+     * Sent whenever a session was cleared or none was found (an explicit sign-out included), sometimes twice for one
+     * end. A new sign-in the server refuses goes from signed out to signed out, which [authState] does not emit (Spec
+     * 201 L9-08).
+     */
+    private val _sessionEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sessionEnded: SharedFlow<Unit> = _sessionEnded.asSharedFlow()
+
+    private val _signingOut = MutableStateFlow(false)
+
+    /** True while [startSignOut]'s sign-out runs, the local wipe included. */
+    val signingOut: StateFlow<Boolean> = _signingOut.asStateFlow()
+
+    /** From the user's sign-out until its session is cleared: a check still running must not sign this account in again. */
+    @Volatile
+    private var endingSession = false
 
     @Volatile
     private var cachedEffectiveUserId: String? = null
@@ -154,9 +174,9 @@ class AuthManager @Inject constructor(
                                 validateAuthenticatedSession(force = false) &&
                                 // Re-read across the validation's suspension: a session lost meanwhile leaves no
                                 // user (the next library status decides), and a stale user must not become
-                                // FullAccount or reset the explicit-logout marker (Spec 162 S6). A sign-out whose
-                                // auth.signOut() has not cleared the session yet is not covered (pre-existing race).
-                                auth.currentUserOrNull()?.id == user.id
+                                // FullAccount or reset the explicit-logout marker (Spec 162 S6). endingSession covers a
+                                // sign-out that has not cleared the session yet.
+                                auth.currentUserOrNull()?.id == user.id && !endingSession
                             ) {
                                 _authState.value = AuthState.FullAccount(userId = user.id, email = user.email!!)
                                 authSessionNoticeDataStore.markNuvioAuthenticated()
@@ -339,25 +359,53 @@ class AuthManager @Inject constructor(
         }
     }
 
+    /**
+     * Signs out in the app's own scope, so leaving the screen that asked cannot stop it before the server answers (Spec
+     * 201 L9-04). Ignored while one runs.
+     */
+    fun startSignOut() {
+        if (!_signingOut.compareAndSet(expect = false, update = true)) return
+        scope.launch {
+            try {
+                signOut()
+            } finally {
+                _signingOut.value = false
+            }
+        }
+    }
+
     suspend fun signOut(explicit: Boolean = true) {
         stopSavedSessionRestore()
         sessionValidator.reset()
-        if (explicit) {
-            authSessionNoticeDataStore.markNuvioExplicitLogout()
-        } else {
-            authSessionNoticeDataStore.markUnexpectedNuvioLogoutIfNeeded()
-        }
+        endingSession = true
         try {
-            auth.signOut()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (e: Exception) {
-            Log.e(TAG, "Sign out failed", e.forLog())
+            if (explicit) {
+                authSessionNoticeDataStore.markNuvioExplicitLogout()
+            } else {
+                authSessionNoticeDataStore.markUnexpectedNuvioLogoutIfNeeded()
+            }
+            endSession()
+        } finally {
+            endingSession = false
         }
         cachedEffectiveUserId = null
         cachedEffectiveUserSourceUserId = null
         _authState.value = AuthState.SignedOut
         accountLocalDataResetService.clearAfterSignOut()
+    }
+
+    /** Ends the session on the server, and on this TV whether or not the server took it. */
+    private suspend fun endSession() {
+        try {
+            auth.signOut()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (e: Exception) {
+            // The library clears the saved session only after the server answered (supabase-kt 3.2.1): without this the
+            // next start signs in again (Spec 201 L9-02).
+            Log.e(TAG, "Sign out failed on the server; clearing the session on this TV", e.forLog())
+            clearLocalSession(cause = e)
+        }
     }
 
     suspend fun prepareForServerSwitch(): Result<Unit> {
@@ -389,6 +437,7 @@ class AuthManager @Inject constructor(
         if (authSessionNoticeDataStore.markUnexpectedNuvioLogoutIfNeeded()) {
             accountLocalDataResetService.clearAfterSignOut()
         }
+        _sessionEnded.tryEmit(Unit)
     }
 
     suspend fun refreshSessionIfJwtExpired(error: Throwable): Boolean {
@@ -447,15 +496,20 @@ class AuthManager @Inject constructor(
     private suspend fun clearInvalidRemoteSession(error: Throwable? = null) {
         stopSavedSessionRestore()
         sessionValidator.reset()
+        clearLocalSession(cause = error)
+        handleUnexpectedSignedOut()
+    }
+
+    /** Drops the session held and saved on this TV, without asking the server. */
+    private suspend fun clearLocalSession(cause: Throwable?) {
         try {
             auth.clearSession()
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (clearError: Throwable) {
-            if (error != null) clearError.addSuppressed(error)
-            Log.w(TAG, "Failed to clear invalid Supabase session", clearError.forLog())
+            if (cause != null) clearError.addSuppressed(cause)
+            Log.w(TAG, "Failed to clear the Supabase session", clearError.forLog())
         }
-        handleUnexpectedSignedOut()
     }
 
     private suspend fun refreshCurrentSessionSerialized(
@@ -484,6 +538,12 @@ class AuthManager @Inject constructor(
             ).body
             val result = json.decodeFromString<TvLoginExchangeResult>(body)
             Log.d(TAG, "Supabase session refresh token response tokenType=${result.tokenType ?: "-"} expiresIn=${result.expiresIn ?: "-"} accessTokenPresent=${result.accessToken.isNotBlank()} refreshTokenPresent=${result.refreshToken.isNotBlank()}")
+            if (auth.sessionStatus.value is SessionStatus.NotAuthenticated) {
+                // Signed out while the refresh ran: importing it would sign the TV in again. RefreshFailure also holds no
+                // session, but its login is kept, so there the new token is taken.
+                Log.w(TAG, "$reason; the session ended during the refresh, dropping the new token")
+                return@withLock SessionRefreshOutcome(SessionRefreshResult.INVALID_SESSION)
+            }
             auth.importTokenResponse(result)
             SessionRefreshOutcome(SessionRefreshResult.REFRESHED)
         } catch (refreshCancellation: CancellationException) {

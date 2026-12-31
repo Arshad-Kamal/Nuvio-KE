@@ -3,6 +3,7 @@ package com.nuvio.tv.core.calendar
 import com.nuvio.tv.core.tracking.parseTrackingExternalIds
 import com.nuvio.tv.data.simkl.simklImageUrl
 import com.nuvio.tv.data.simkl.simklPosterUrl
+import com.nuvio.tv.domain.artwork.artworkTitleKeys
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -21,11 +22,15 @@ enum class CalendarEpisodeChip {
     NEW_SEASON
 }
 
-/** One matched episode scheduled on a single agenda day. */
+/**
+ * One matched episode scheduled on a single agenda day. [season] is null for an anime episode, whose
+ * [episode] is not one of the series page's numbers. [key] tells an agenda's episodes apart.
+ */
 data class CalendarAgendaEpisode(
+    val key: String,
     val contentId: String,
     val seriesName: String,
-    val season: Int,
+    val season: Int?,
     val episode: Int,
     val episodeTitle: String?,
     val backdropUrl: String?,
@@ -35,7 +40,9 @@ data class CalendarAgendaEpisode(
     val hasAirTime: Boolean,
     val isAired: Boolean,
     val isWatched: Boolean,
-    val chip: CalendarEpisodeChip
+    val chip: CalendarEpisodeChip,
+    /** Every id the series is known by (`artworkTitleKeys`), for the viewer's picked artwork (Spec 211). */
+    val titleKeys: Set<String> = emptySet()
 )
 
 /** One non-empty day row in the Episode Calendar agenda. */
@@ -65,9 +72,10 @@ data class CalendarAgenda(
  * - Year-seasons (`season >= YEAR_SEASON_MIN`, e.g. `2026` on daily/talk shows): never produce
  *   [CalendarEpisodeChip.PREMIERE], and only episode 1 of that year may produce
  *   [CalendarEpisodeChip.NEW_SEASON].
+ * - Anime (no season) never gets a chip (Spec 203 D5).
  */
-internal fun calendarEpisodeChip(season: Int, episode: Int): CalendarEpisodeChip {
-    if (season <= 0 || episode != 1) return CalendarEpisodeChip.NONE
+internal fun calendarEpisodeChip(season: Int?, episode: Int): CalendarEpisodeChip {
+    if (season == null || season <= 0 || episode != 1) return CalendarEpisodeChip.NONE
     return if (season == 1) CalendarEpisodeChip.PREMIERE else CalendarEpisodeChip.NEW_SEASON
 }
 
@@ -110,7 +118,7 @@ fun buildCalendarAgenda(
 
     val watchedIndex = WatchedEpisodesIndex(watchedEpisodesByContentId)
 
-    val matchedByEpisodeKey = LinkedHashMap<EpisodeKey, ScheduledEpisode>()
+    val matchedByEpisodeKey = LinkedHashMap<String, ScheduledEpisode>()
     for (entry in entries) {
         val series = matchFollowedSeries(entry, followedByImdb, followedByTmdb) ?: continue
         val resolvedAir = resolveAirDateTime(entry, zoneId) ?: continue
@@ -124,9 +132,17 @@ fun buildCalendarAgenda(
         }
         val isWatched = watchedIndex.isWatched(series, entry)
 
+        val key = if (entry.isAnime) {
+            // Several Simkl titles, each counting from 1, can belong to one followed series.
+            "${series.contentId}:anime-${entry.simklId}:${entry.episode}"
+        } else {
+            "${series.contentId}:${entry.season}:${entry.episode}"
+        }
         val agendaEpisode = CalendarAgendaEpisode(
+            key = key,
             contentId = series.contentId,
-            seriesName = series.name.ifBlank { entry.showTitle },
+            // An anime title names the season its number counts in ("... Season 2").
+            seriesName = if (entry.isAnime) entry.showTitle else series.name.ifBlank { entry.showTitle },
             season = entry.season,
             episode = entry.episode,
             episodeTitle = entry.episodeTitle,
@@ -139,10 +155,12 @@ fun buildCalendarAgenda(
             hasAirTime = resolvedAir.hasAirTime,
             isAired = isAired,
             isWatched = isWatched,
-            chip = calendarEpisodeChip(entry.season, entry.episode)
+            chip = calendarEpisodeChip(entry.season, entry.episode),
+            titleKeys = artworkTitleKeys(
+                "series", series.contentId, series.imdbId, series.tmdbId?.takeIf { it in 1..Int.MAX_VALUE }?.toInt()
+            )
         )
 
-        val key = EpisodeKey(series.contentId, entry.season, entry.episode)
         val existing = matchedByEpisodeKey[key]
         if (existing == null || (!existing.episode.hasAirTime && agendaEpisode.hasAirTime)) {
             matchedByEpisodeKey[key] = ScheduledEpisode(date = airDate, episode = agendaEpisode)
@@ -226,7 +244,7 @@ private class WatchedEpisodesIndex(
     }
 
     fun isWatched(series: FollowedSeries, entry: SimklCalendarEntry): Boolean {
-        val coord = entry.season to entry.episode
+        val coord = (entry.season ?: return false) to entry.episode
         val contentIdKey = normalizeContentIdKey(series.contentId)
         if (byContentId[contentIdKey]?.contains(coord) == true) return true
 
@@ -239,12 +257,6 @@ private class WatchedEpisodesIndex(
         return false
     }
 }
-
-private data class EpisodeKey(
-    val contentId: String,
-    val season: Int,
-    val episode: Int
-)
 
 private data class ScheduledEpisode(
     val date: LocalDate,

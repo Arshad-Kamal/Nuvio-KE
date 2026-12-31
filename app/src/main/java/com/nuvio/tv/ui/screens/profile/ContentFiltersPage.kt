@@ -76,16 +76,16 @@ import kotlinx.coroutines.launch
 
 // Sandbox spec-117-content-filters stage 2 (`.cfwin`, `.cftop`, `.cfl`, `.cfr`, `.cfd`, `.cfc`) and
 // spec-122-filter-preview stage 4 (`.cfc span.al`), 960x540 dp.
-private val PAGE_FILL = Color(0xFF0B0B0B)
-private val PAGE_START = 40.dp
+internal val PAGE_FILL = Color(0xFF0B0B0B)
+internal val PAGE_START = 40.dp
 internal val PAGE_END = 48.dp
 private val TOP_ROW_TOP = 24.dp
 private val TOP_AVATAR = 32.dp
 private val TOP_GAP = 14.dp
 internal val BODY_TOP = 76.dp
-private val LIST_WIDTH = 400.dp
-private val LIST_GAP = 2.dp
-private val LIST_FADE = 56.dp
+internal val LIST_WIDTH = 400.dp
+internal val LIST_GAP = 2.dp
+internal val LIST_FADE = 56.dp
 private val ROW_MIN_HEIGHT = 40.dp
 private val ROW_RADIUS = 10.dp
 private val ROW_PADDING_H = 10.dp
@@ -119,7 +119,7 @@ internal val ROW_SUBTITLE_FOCUSED = Color.Black.copy(alpha = 0.65f)
 private val SWITCH_OFF_TRACK = Color.White.copy(alpha = 0.22f)
 private val SWITCH_OFF_TRACK_FOCUSED = Color.Black.copy(alpha = 0.25f)
 private val SWITCH_OFF_KNOB = Color.White.copy(alpha = 0.75f)
-private val FADE = Color.Black.copy(alpha = 0.95f)
+internal val LIST_FADE_COLOR = Color.Black.copy(alpha = 0.95f)
 
 /** The pack pane's test tag (androidTest `ContentFiltersPageFocusTest`). */
 internal const val PACK_PANE_TAG = "content_filters_pack_pane"
@@ -214,7 +214,7 @@ internal fun ContentFiltersPage(
             profileName = profileName,
             avatarColorHex = avatarColorHex,
             avatarArt = avatarArt,
-            onCount = enabledPackNames(settings, listed).size
+            status = stringResource(R.string.content_filters_page_count, enabledPackNames(settings, listed).size)
         )
         Box(
             modifier = Modifier
@@ -307,7 +307,7 @@ internal fun ContentFiltersPage(
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(LIST_FADE)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, FADE)))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, LIST_FADE_COLOR)))
             )
         }
         val onPaneFocus: (Boolean) -> Unit = { paneFocused = it }
@@ -387,14 +387,14 @@ private fun ownPackSummary(counts: OwnPackCounts): String {
     }
 }
 
-/** `.cftop`: avatar, the breadcrumb (last part white) and "N on · set on this TV only". */
+/** `.cftop`: avatar, the breadcrumb (last part white) and the [status] ("N on · set on this TV only"). */
 @Composable
-private fun PageTopRow(
+internal fun PageTopRow(
     crumbs: List<String>,
     profileName: String,
     avatarColorHex: String,
     avatarArt: AvatarArt?,
-    onCount: Int
+    status: String
 ) {
     val marquee = NuvioTheme.marquee
     Row(
@@ -420,7 +420,7 @@ private fun PageTopRow(
             modifier = Modifier.weight(1f)
         )
         Text(
-            text = stringResource(R.string.content_filters_page_count, onCount),
+            text = status,
             style = NuvioTheme.textStyles.meta,
             color = marquee.onImage2,
             maxLines = 1
@@ -430,7 +430,7 @@ private fun PageTopRow(
 
 /** `.cfsec`: an uppercase group heading with its note at the end ("A to Z · all off to start"). */
 @Composable
-private fun ListSectionHeader(title: String, detail: String) {
+internal fun ListSectionHeader(title: String, detail: String) {
     val eyebrow = NuvioTheme.textStyles.eyebrow
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = ROW_PADDING_H, end = ROW_PADDING_H, top = 8.dp, bottom = 4.dp),
@@ -447,29 +447,39 @@ private fun ListSectionHeader(title: String, detail: String) {
 }
 
 /** What a list row ends with: a pack's switch, My words' count and chevron, Create a pack's plus. */
-private sealed interface RowTrailing {
+internal sealed interface RowTrailing {
     data class Switch(val checked: Boolean) : RowTrailing
     data class Open(val value: String?) : RowTrailing
     data object Add : RowTrailing
 }
 
-/** `.cfr`: a row's name and line with its [trailing]; a white pill with dark content while focused. */
+/**
+ * `.cfr`: a row's name and line with its [trailing]; a white pill with dark content while focused, glass while
+ * [resting] (`.cfr.rest`: focus is in the pane it opened).
+ */
 @Composable
-private fun ListRow(
+internal fun ListRow(
     title: String,
     subtitle: String,
     trailing: RowTrailing,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    resting: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
+    val fill = when {
+        focused -> NuvioPrimitives.white
+        resting -> NuvioTheme.marquee.glassFill
+        else -> Color.Transparent
+    }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = ROW_MIN_HEIGHT)
             .clip(RoundedCornerShape(ROW_RADIUS))
-            .background(if (focused) NuvioPrimitives.white else Color.Transparent)
+            .background(fill)
             .focusRequester(focusRequester)
             .onFocusChanged {
                 focused = it.isFocused
@@ -585,7 +595,7 @@ private fun PackPane(
             .then(
                 if (scrollable) {
                     Modifier
-                        .focusProperties { left = backTo }
+                        .focusProperties { start = backTo }
                         .onFocusChanged { onFocusChanged(it.isFocused) }
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

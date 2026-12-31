@@ -21,10 +21,11 @@ class SubtitleStylePresetTest {
     }
 
     @Test
-    fun `each preset reads back as picked and keeps font, offset, outline width and HDR`() {
+    fun `each preset reads back as picked and keeps font, offset, corners, outline width and HDR`() {
         runBlocking {
             settings.setSubtitleFont("builtin-inter", "Inter")
             settings.setSubtitleVerticalOffset(12)
+            settings.setSubtitleBoxCorners(SubtitleBoxCorners.ROUND)
             settings.setSubtitleOutlineWidth(4)
             settings.setSubtitleHdrTextColor(0xFF999999.toInt())
         }
@@ -35,6 +36,7 @@ class SubtitleStylePresetTest {
             assertEquals(preset.edgeStyle, style.edgeStyle)
             assertEquals("builtin-inter", style.fontId)
             assertEquals(12, style.verticalOffset)
+            assertEquals(SubtitleBoxCorners.ROUND, style.boxCorners)
             assertEquals(4, style.outlineWidth)
             assertEquals(0xFF999999.toInt(), style.hdrTextColor)
         }

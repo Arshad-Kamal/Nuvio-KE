@@ -13,6 +13,7 @@ import com.nuvio.tv.core.sync.SyncHomeCatalogPayload
 import com.nuvio.tv.core.sync.buildHomeCatalogSyncPayload
 import com.nuvio.tv.core.sync.homeCatalogKey
 import com.nuvio.tv.core.sync.HomeCatalogOrdering
+import com.nuvio.tv.core.sync.hasLegacyHomeCatalogDisabledKeyFormat
 import com.nuvio.tv.core.sync.homeCollectionKey
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.Collection
@@ -601,14 +602,16 @@ class LayoutPreferenceDataStore @Inject constructor(
 
         val target = catalogWriteStore(profileId) ?: return
         target.edit { prefs ->
-            // The payload never carries tracker list rows (MDBList's, Spec 105 S5a; WeTrakr's, Spec 166 W3e: per TV
-            // profile): keep their slots, hidden state and titles.
+            // A row the payload does not name keeps its slot, hidden state and title: the TV that wrote it leaves out a
+            // disabled or not loaded addon's catalogs (Spec 201 L16-07), and always tracker list rows (MDBList's, Spec 105
+            // S5a; WeTrakr's, Spec 166 W3e: per TV profile). A hidden key in the old format goes: the payload names that
+            // row by its new key, so its answer could not be told apart.
             val local = readHomeCatalogSettingsState(prefs)
-            val orderKeys = HomeCatalogOrdering.keepLocalMdbListKeys(local.orderKeys, remoteOrderKeys)
-            val disabledKeys = HomeCatalogOrdering.keepLocalMdbListDisabled(local.disabledKeys, remoteOrderKeys, remoteDisabledKeys)
-            val titles = remoteTitles + local.customTitles.filterKeys {
-                HomeCatalogOrdering.isTrackerListKey(it) && it !in remoteOrderKeys
-            }
+            val orderKeys = HomeCatalogOrdering.keepLocalKeys(local.orderKeys, remoteOrderKeys, keep = { true })
+            val disabledKeys = HomeCatalogOrdering.keepLocalDisabled(
+                local.disabledKeys, remoteOrderKeys, remoteDisabledKeys, keep = { !hasLegacyHomeCatalogDisabledKeyFormat(it) }
+            )
+            val titles = remoteTitles + local.customTitles.filterKeys { it !in remoteOrderKeys }
             prefs[hideUnreleasedContentKey] = payload.hideUnreleasedContent
             if (orderKeys.isNotEmpty()) {
                 prefs[homeCatalogOrderKeysKey] = encodeStringList(orderKeys)

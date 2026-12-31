@@ -26,6 +26,10 @@ class TrackPreferenceDataStore @Inject constructor(
         private const val SUB_ADDON_URL = "sub_addon_url"
         private const val SUB_ADDON_NAME = "sub_addon_name"
         private const val SUB_ADDON_LABEL = "sub_addon_label"
+        // Spec 222 X3-11: the second subtitle; no address, the next episode has other files.
+        private const val SUB2_LANG = "sub2_lang"
+        private const val SUB2_ADDON_ID = "sub2_addon_id"
+        private const val SUB2_ADDON_NAME = "sub2_addon_name"
         private const val AUDIO_LANG = "audio_lang"
         private const val AUDIO_NAME = "audio_name"
         private const val AUDIO_TRACK_ID = "audio_track_id"
@@ -72,6 +76,9 @@ class TrackPreferenceDataStore @Inject constructor(
             set(AUDIO_LANG, pref.audioLanguage)
             set(AUDIO_NAME, pref.audioName)
             set(AUDIO_TRACK_ID, pref.audioTrackId)
+            set(SUB2_LANG, pref.secondSubtitleLanguage)
+            set(SUB2_ADDON_ID, pref.secondSubtitleAddonId)
+            set(SUB2_ADDON_NAME, pref.secondSubtitleAddonName)
             // All-null preferences (e.g. a delay nudge with no remembered tracks)
             // must leave no trace, mirroring saveSubtitleDelayMs: keep the sidecar
             // only when the entry still carries a field key.
@@ -91,8 +98,10 @@ class TrackPreferenceDataStore @Inject constructor(
         val audioLang = prefs[key(AUDIO_LANG, contentId)]
         val audioName = prefs[key(AUDIO_NAME, contentId)]
         val audioTrackId = prefs[key(AUDIO_TRACK_ID, contentId)]
+        val secondLang = prefs[key(SUB2_LANG, contentId)]
         if (
             subType == null &&
+            secondLang == null &&
             audioLang == null &&
             audioName == null &&
             audioTrackId == null
@@ -109,7 +118,10 @@ class TrackPreferenceDataStore @Inject constructor(
             addonSubtitleLabel = prefs[key(SUB_ADDON_LABEL, contentId)],
             audioLanguage = audioLang,
             audioName = audioName,
-            audioTrackId = audioTrackId
+            audioTrackId = audioTrackId,
+            secondSubtitleLanguage = secondLang,
+            secondSubtitleAddonId = prefs[key(SUB2_ADDON_ID, contentId)],
+            secondSubtitleAddonName = prefs[key(SUB2_ADDON_NAME, contentId)]
         )
     }
 
@@ -140,6 +152,26 @@ class TrackPreferenceDataStore @Inject constructor(
     suspend fun loadSubtitleDelayMs(videoId: String): Int? {
         return store().data.first()[intKey(SUB_DELAY_MS, videoId)]
     }
+
+    /**
+     * The delays, by profile and video, set by hand since AutoSync last made a new fit for that video under that
+     * profile. In memory only, like its own cache of fits: a fit it applies again keeps such a delay and no other
+     * (216/G3).
+     * Main thread only.
+     */
+    private val delaysSetSinceFit = HashSet<Pair<Int, String>>()
+
+    fun subtitleDelaySetByViewer(videoId: String) {
+        delaysSetSinceFit += profileManager.activeProfileId.value to videoId
+    }
+
+    /** Another profile's delay may be newer than a fit of its own, which it gets again: that one stays. */
+    fun subtitleFitted(videoId: String) {
+        delaysSetSinceFit -= profileManager.activeProfileId.value to videoId
+    }
+
+    fun isSubtitleDelaySetSinceFit(videoId: String): Boolean =
+        (profileManager.activeProfileId.value to videoId) in delaysSetSinceFit
 
     /**
      * Entries are the key groups sharing an id ("field|id"); [BoundedPrefs]
@@ -179,8 +211,16 @@ data class PersistedTrackPreference(
     val addonSubtitleLabel: String? = null,
     val audioLanguage: String?,
     val audioName: String?,
-    val audioTrackId: String?
+    val audioTrackId: String?,
+    val secondSubtitleLanguage: String? = null,
+    val secondSubtitleAddonId: String? = null,
+    val secondSubtitleAddonName: String? = null
 )
+
+internal fun PersistedTrackPreference.toSecondSubtitle(): com.nuvio.tv.core.player.RememberedSecondSubtitle? =
+    secondSubtitleLanguage?.takeIf { it.isNotBlank() }?.let {
+        com.nuvio.tv.core.player.RememberedSecondSubtitle(it, secondSubtitleAddonId.orEmpty(), secondSubtitleAddonName.orEmpty())
+    }
 
 internal fun PersistedTrackPreference.toTrackPreference(): com.nuvio.tv.core.player.PlayerRuntimeController.TrackPreference? {
     val audio = if (audioLanguage != null || audioName != null || audioTrackId != null) {
@@ -208,6 +248,7 @@ internal fun PersistedTrackPreference.toTrackPreference(): com.nuvio.tv.core.pla
             label = addonSubtitleLabel
         )
         "DISABLED" -> com.nuvio.tv.core.player.PlayerRuntimeController.RememberedSubtitleSelection.Disabled
+        "PHONE" -> com.nuvio.tv.core.player.PlayerRuntimeController.RememberedSubtitleSelection.Phone
         else -> null
     }
 

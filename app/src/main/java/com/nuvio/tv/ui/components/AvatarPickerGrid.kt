@@ -68,9 +68,9 @@ sealed interface AvatarTile {
         override val memberOnly: Boolean get() = item.memberOnly
     }
 
-    data class Creature(val creature: BundledCreature) : AvatarTile {
+    /** A bundled creature; [displayName] is its [BundledCreature.nameRes], resolved by the host. */
+    data class Creature(val creature: BundledCreature, override val displayName: String) : AvatarTile {
         override val key: String get() = creatureKey(creature.slug)
-        override val displayName: String get() = creature.displayName
         override val category: String get() = CREATURES_CATEGORY
         override val art: AvatarArt get() = AvatarArt.Creature(creature)
         override val colorHex: String get() = creature.colorHex

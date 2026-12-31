@@ -22,8 +22,8 @@ import kotlinx.serialization.builtins.ListSerializer
  *
  * Automatic runs (app start, resume, profile switch) skip within [AUTOMATIC_FLOOR_MS] of the last successful one
  * (Simkl's 15-30 min advice for TV apps); a run the user asked for, or one after a write, always goes. Nothing is sent
- * while the profile's daily allowance is spent. Marks kept while it was spent ([replayPending], S2b) go first, every
- * run, so the sync that follows reads them back; a [TrackingRefreshIntent.HELD_MARKS] run sends them and stops (Spec
+ * while the profile's daily allowance is spent. Marks kept while it was spent or the write lock was on ([replayPending], S2b) go
+ * first, every run, so the sync that follows reads them back; a [TrackingRefreshIntent.HELD_MARKS] run sends them and stops (Spec
  * 166 D21).
  */
 class SimklSync(

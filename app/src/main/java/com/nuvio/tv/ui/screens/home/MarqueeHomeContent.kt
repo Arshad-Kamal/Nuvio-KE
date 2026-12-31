@@ -21,6 +21,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,11 +40,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.metrics.performance.PerformanceMetricsState
 import com.nuvio.tv.LocalContentFocusRequester
 import com.nuvio.tv.LocalTopBarFocused
+import com.nuvio.tv.domain.artwork.ArtworkType
+import com.nuvio.tv.domain.artwork.artworkTitleKeys
 import com.nuvio.tv.domain.model.ContinueWatchingCardStyle
 import com.nuvio.tv.domain.model.ContinueWatchingItem
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.TrailerAutoplayMode
 import com.nuvio.tv.domain.model.isPlaceholder
+import com.nuvio.tv.ui.artwork.LocalArtworkPicks
+import com.nuvio.tv.ui.artwork.pickedAddress
+import com.nuvio.tv.ui.artwork.pickedBackdrop
 import com.nuvio.tv.ui.components.ContinueWatchingOptionsDialog
 import com.nuvio.tv.ui.components.rememberAmbientAccentProvider
 import com.nuvio.tv.ui.components.trailerpreview.LocalTrailerPreviewEnabled
@@ -163,8 +169,13 @@ fun MarqueeHomeContent(
         settledItemKey.value = itemKey
     }
 
+    // The count lives as long as the view model: only a press made while this screen is up scrolls, not
+    // every later return to Home.
+    val scrollToTopSeen = remember { mutableIntStateOf(scrollToTopTrigger) }
     LaunchedEffect(scrollToTopTrigger) {
-        if (scrollToTopTrigger > 0) verticalRowListState.scrollToItem(0, 0)
+        if (scrollToTopTrigger == scrollToTopSeen.intValue) return@LaunchedEffect
+        scrollToTopSeen.intValue = scrollToTopTrigger
+        verticalRowListState.scrollToItem(0, 0)
     }
 
     val metricsHolder = PerformanceMetricsState.getHolderForHierarchy(LocalView.current)
@@ -352,12 +363,19 @@ fun MarqueeHomeContent(
         }
     }
     // A settled placeholder card has only placeholder art: hold the previous backdrop.
-    val candidateBackdrop = firstNonBlank(heroBackdropOf(heroPreview), rowFallbackBackdrop)
-    var displayedBackdrop by remember { mutableStateOf(HeroBackdropState.lastDisplayedUrl ?: candidateBackdrop) }
+    // Spec 211: the picked backdrop is looked up when drawing; what is remembered is the original and the title's ids.
+    val picks = LocalArtworkPicks.current
+    val candidateUrl = firstNonBlank(heroBackdropOf(heroPreview), rowFallbackBackdrop)
+    val candidateBackdrop = remember(settledItem, candidateUrl, picks) { backdropArtOf(settledItem, candidateUrl, picks) }
+    var displayedBackdrop by remember { mutableStateOf(HeroBackdropState.lastDisplayed ?: candidateBackdrop) }
     if (!enrichmentPending && candidateBackdrop != null && candidateBackdrop != displayedBackdrop) {
         displayedBackdrop = candidateBackdrop
     }
-    val accentProvider = rememberAmbientAccentProvider(displayedBackdrop)
+    val pickedBackdrop = remember(displayedBackdrop, picks) { picks.pickedBackdrop(displayedBackdrop) }
+    val pickedLogo = remember(settledItem, picks) {
+        settledItem?.let { picks.pickedAddress(it.artworkKeys(), ArtworkType.LOGO) }
+    }
+    val accentProvider = rememberAmbientAccentProvider(displayedBackdrop?.url, pickedBackdrop)
 
     // ---- Hero media: catalog trailer or collection folder hero video, behind the hero ----
     // Derived (Spec 181 P102): scrolling and the focused card change on every press; only a
@@ -397,7 +415,9 @@ fun MarqueeHomeContent(
     val navigateToDetailWithArt = remember(onNavigateToDetail) {
         { itemId: String, itemType: String, addonBaseUrl: String ->
             HeroBackdropState.updateForTitle(
-                itemId, itemType, clickedTitleBackdrop(latestCarouselRows, itemId, latestEnrichedPreviews)
+                itemId, itemType, clickedTitleBackdrop(latestCarouselRows, itemId, latestEnrichedPreviews),
+                // The card's own keys: it can know the title by more ids than the route (Spec 211 P3).
+                titleKeys = clickedCard(latestCarouselRows, itemId)?.artworkKeys() ?: artworkTitleKeys(itemType, itemId)
             )
             onNavigateToDetail(itemId, itemType, addonBaseUrl)
         }
@@ -405,7 +425,8 @@ fun MarqueeHomeContent(
 
     Box(modifier = Modifier.fillMaxSize()) {
         MarqueeBackdrop(
-            backdropUrl = displayedBackdrop,
+            backdrop = displayedBackdrop,
+            pickedUrl = pickedBackdrop,
             media = { heroMediaPick.value.media },
             drawTopScrim = topLine != null,
             onMediaEnded = {
@@ -431,6 +452,7 @@ fun MarqueeHomeContent(
                 ),
                 accent = accentProvider,
                 showImdbRatings = uiState.homeImdbRatingsVisibility.showRatings,
+                pickedLogo = pickedLogo,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = NuvioTheme.layout.tvSafeHorizontal, bottom = (screenHeight - heroBottom).coerceAtLeast(0.dp))

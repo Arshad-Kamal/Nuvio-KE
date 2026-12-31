@@ -313,6 +313,39 @@ class XmltvNowNextParserTest {
     }
 
     @Test
+    fun `No Data filler is no programme, takes no cap slot and hides no next (Spec 220 L13-04)`() {
+        fun p(from: Int, title: String) =
+            "<programme channel=\"c\" start=\"${xt(now + from * 3_600_000L)}\" stop=\"${xt(now + (from + 1) * 3_600_000L)}\"><title>$title</title></programme>"
+        val small = XmltvNowNextParser(newParser = { KXmlParser() }, maxProgrammesPerChannel = 2)
+        fun titles(vararg p: String) =
+            small.parse("<tv>${p.joinToString("")}</tv>".byteInputStream(), now).programmes["c"]?.map { it.title }
+
+        assertNull(titles(p(0, "No Data"), p(1, " no data ")))
+        assertEquals(listOf("A", "B", "After"), titles(p(0, "A"), p(1, "No Data"), p(2, "B"), p(8, "No Data"), p(9, "After")))
+        // Filler at a full list evicts nothing, so the list is not capped and keeps its next.
+        assertEquals(listOf("B", "C", "After"), titles(p(1, "B"), p(2, "C"), p(0, "No Data"), p(8, "After")))
+        assertEquals(listOf("A", "B", "After"), titles(p(0, "A"), p(1, "B"), p(2, "No Data"), p(8, "After")))
+        assertEquals(listOf("A", "B"), titles(p(0, "A"), p(1, "B"), p(2, "No Data"), p(3, "C"), p(8, "After")))
+    }
+
+    @Test
+    fun `a bare ampersand reads as text and the file stays complete (Spec 220 L13-05)`() {
+        val s = parser.parse(
+            xml.replace("Current show", "Tom & Jerry").replace("sj.png", "sj?a=1&b=2").byteInputStream(), now
+        )
+        assertTrue(s.complete)
+        assertEquals(listOf("Tom & Jerry", "Next show", "Tomorrow"), s.programmes.getValue("542998").map { it.title })
+        assertEquals("https://example.org/sj?a=1&b=2", s.channels.getValue("542998").icon)
+        assertEquals(1, s.programmes.getValue("DDBangla.in").size)
+    }
+
+    @Test
+    fun `a mismatched tag still ends the parse incomplete`() {
+        val s = parser.parse(xml.replace("<title>Past</title>", "<title>Past</b></title>").byteInputStream(), now)
+        assertFalse(s.complete)
+    }
+
+    @Test
     fun `xmltv time forms`() {
         val base = Instant.parse("2026-10-19T12:00:00Z").toEpochMilli()
         assertEquals(base, XmltvNowNextParser.parseXmltvTime("20261019120000 +0000"))

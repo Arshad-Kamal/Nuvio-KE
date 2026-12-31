@@ -257,7 +257,11 @@ private fun SyncHeader(subtitleDelayMs: Int, selectedAddonSubtitle: Subtitle?) {
         PanelEyebrowText(text = stringResource(R.string.player_sync_line), modifier = Modifier.weight(1f))
         selectedAddonSubtitle?.let {
             Text(
-                text = Subtitle.languageCodeToName(it.lang),
+                text = if (it.isFromPhone) {
+                    stringResource(R.string.sub_phone_row)
+                } else {
+                    Subtitle.languageCodeToName(it.lang, stringResource(R.string.subtitle_language_unknown))
+                },
                 style = NuvioTheme.textStyles.caption,
                 color = NuvioTheme.marquee.onImage3,
                 maxLines = 1
@@ -490,7 +494,7 @@ private fun FocusedLine(cue: SubtitleSyncCue, nowMs: Long, subtitleDelayMs: Int,
                 SyncChip(
                     text = stringResource(
                         if (earlier) R.string.subtitle_timing_moves_earlier else R.string.subtitle_timing_moves_later,
-                        String.format(Locale.US, "%.1f", abs(shiftMs) / 1000f)
+                        String.format(Locale.getDefault(), "%.1f", abs(shiftMs) / 1000f)
                     ),
                     icon = if (earlier) Icons.AutoMirrored.Filled.ArrowBack else Icons.AutoMirrored.Filled.ArrowForward
                 )

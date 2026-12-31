@@ -34,6 +34,7 @@ import com.nuvio.tv.ui.components.PanelEyebrow
 import com.nuvio.tv.ui.components.marquee.MarqueeGlassTextButton
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import com.nuvio.tv.ui.util.requestFocusAfterFrames
 
 /**
@@ -104,7 +105,7 @@ fun NextEpisodeEndPromptOverlay(
                     textStyle = NuvioTheme.textStyles.panelButtonSmall,
                     modifier = Modifier
                         .focusRequester(continueFocusRequester)
-                        .focusProperties { right = returnFocusRequester }
+                        .focusProperties { end = returnFocusRequester }
                 )
                 MarqueeGlassTextButton(
                     label = stringResource(R.string.player_next_episode_prompt_no),
@@ -114,7 +115,7 @@ fun NextEpisodeEndPromptOverlay(
                     textStyle = NuvioTheme.textStyles.panelButtonSmall,
                     modifier = Modifier
                         .focusRequester(returnFocusRequester)
-                        .focusProperties { left = continueFocusRequester }
+                        .focusProperties { start = continueFocusRequester }
                 )
             }
         }
@@ -161,7 +162,7 @@ internal fun NextEpisodeRow(
             )
             Text(
                 text = nextEpisode.title,
-                style = styles.rowTitle,
+                style = styles.rowTitle.forContent(),
                 color = NuvioPrimitives.white,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

@@ -1,7 +1,6 @@
 package com.nuvio.tv
 
 import android.app.Application
-import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.imageLoader
@@ -77,6 +76,10 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         RestoreApplier.applyIfStaged(this)
         // Spec 149 L3: before any injected code can ask for a snapshot.
         MemoryDiagnostics.init(this)
+        // Load locale synchronously, before Hilt injects: injected singletons resolve text through
+        // appLanguageContext() (Spec 192 D10), and Activity.attachBaseContext reads it too.
+        // SharedPreferences reads are fast (cached in memory after first access).
+        LocaleCache.localeTag = LocaleCache.tvTag(this)
         super.onCreate()
         StartupLatencyTrace.mark("app_injected")
         // Spec 167 D16: returns at once; the fill runs on the resolver's own IO scope after its delay.
@@ -93,11 +96,6 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         // C-1: hydrate the AFR fps cache from disk (background load) so cold
         // rewatches take the preflight hit path (switch before prepare).
         com.nuvio.tv.core.player.AfrFpsCache.initFrameRateCachePersistence(this)
-        // Load locale synchronously so it's available before Activity.attachBaseContext.
-        // SharedPreferences reads are fast (cached in memory after first access).
-        val tag = getSharedPreferences(LocaleCache.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(LocaleCache.PREFS_KEY_TAG, null)
-        LocaleCache.localeTag = tag ?: ""
         // Spec 101 D47: the startup applier's result, as a toast in the app's language (after the tag above;
         // one file check when there is none).
         RestoreNoticeToast.showIfAny(this)

@@ -15,6 +15,8 @@ import com.nuvio.tv.core.util.parseEpisodeReleaseInstant
 import com.nuvio.tv.data.simkl.simklImageUrl
 import com.nuvio.tv.data.simkl.simklPosterUrl
 import com.nuvio.tv.domain.model.ContinueWatchingItem
+import com.nuvio.tv.domain.model.EpisodeAiring
+import com.nuvio.tv.domain.model.airedRule
 import com.nuvio.tv.domain.model.ContinueWatchingSortMode
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.Meta
@@ -241,16 +243,7 @@ internal data class CwMetaSummary(
 ) {
     fun watchableEpisodes(): List<CwVideoSummary> {
         val candidates = videos.filter { it.season != null && it.episode != null && it.season > 0 }
-        fun isFutureRelease(raw: String?): Boolean = isEpisodeReleaseAired(raw) == false
-        val unavailableSeasons = candidates.groupBy { it.season }
-            .filter { (_, eps) ->
-                val first = eps.minByOrNull { it.episode ?: Int.MAX_VALUE } ?: return@filter false
-                if (first.available == false) return@filter true
-                isFutureRelease(first.released)
-            }.keys
-        return candidates
-            .filter { it.season !in unavailableSeasons }
-            .filter { it.available != false && !isFutureRelease(it.released) }
+        return candidates.filter(candidates.airedRule())
     }
 
     /**
@@ -310,13 +303,13 @@ internal data class CwMetaSummary(
 internal data class CwVideoSummary(
     val id: String,
     val title: String?,
-    val released: String?,
+    override val released: String?,
     val thumbnail: String?,
-    val season: Int?,
-    val episode: Int?,
+    override val season: Int?,
+    override val episode: Int?,
     val overview: String?,
-    val available: Boolean? = null
-)
+    override val available: Boolean? = null
+) : EpisodeAiring
 
 private fun Meta.toCwSummary(): CwMetaSummary = CwMetaSummary(
     id = id,
@@ -537,12 +530,8 @@ private suspend fun HomeViewModel.runContinueWatchingCycle(
         if (cached.contentId !in activeSeedContentIds) return@mapNotNull null
         // Concluded with no next episode by an earlier, possibly cancelled, cycle.
         if (isConcludedWithoutNextUp(cached.contentId, cached.seedSeason, cached.seedEpisode)) return@mapNotNull null
-        val currentSeed = currentSeedByContentId[cached.contentId]
-        if (currentSeed != null && cached.seedSeason != null && cached.seedEpisode != null) {
-            val (curSeason, curEpisode) = currentSeed
-            val seedAdvanced = curSeason > cached.seedSeason ||
-                (curSeason == cached.seedSeason && curEpisode > cached.seedEpisode)
-            if (seedAdvanced) return@mapNotNull null
+        if (isSeedBehind(cached.seedSeason, cached.seedEpisode, currentSeedByContentId[cached.contentId])) {
+            return@mapNotNull null
         }
         ContinueWatchingItem.NextUp(info = freshInfo)
     }
@@ -898,6 +887,13 @@ private suspend fun HomeViewModel.runContinueWatchingCycle(
                 // items survive only until the fresh pipeline processes their
                 // seed — once rejected there, they are removed immediately.
                 it.info.contentId !in rejectedByFreshPipeline &&
+                // A card from before the viewer watched on offers an episode already seen. The
+                // rejection above covers it only in the cycle that looked the show up.
+                !isSeedBehind(
+                    it.info.seedSeason,
+                    it.info.seedEpisode,
+                    currentSeedByContentId[it.info.contentId]
+                ) &&
                 // Respect "show unaired" setting for all items including cached.
                 (it.info.hasAired || showUnairedNextUp) &&
                 nextUpDismissKey(it.info.contentId, it.info.seedSeason, it.info.seedEpisode) !in dismissedNextUp
@@ -1265,11 +1261,7 @@ private suspend fun HomeViewModel.enrichVisibleContinueWatchingItems(
                                     overlay.season == item.info.season &&
                                     overlay.episode == item.info.episode
                                 ) {
-                                    val refreshed = overlay.withRefreshedAiring()
-                                    if (refreshed.hasAired != overlay.hasAired) {
-                                        cwEnrichedNextUpOverlay[item.info.contentId] = refreshed
-                                    }
-                                    item.copy(info = refreshed)
+                                    item.copy(info = item.info.withEnrichmentFrom(overlay))
                                 } else {
                                     enrichNextUpItem(item, metaCache)
                                 }
@@ -1511,6 +1503,15 @@ private suspend fun HomeViewModel.buildNextUpItem(
         }
         return null
     }
+    // The check-again time brought up an aired episode: done until the show is caught up again.
+    if (nextUp.hasAired && fullyWatchedSeriesIds.hasBeenValidated(progress.contentId) &&
+        !fullyWatchedSeriesIds.isSeriesValidationFresh(progress.contentId)
+    ) {
+        fullyWatchedSeriesIds.transformWithValidation(
+            validatedIds = setOf(progress.contentId),
+            revalidateAt = mapOf(progress.contentId to Long.MAX_VALUE)
+        )
+    }
     val seedMeta = resolveMetaForProgress(progress, cwMetaCache)
 
     val name = progress.name.trim().takeIf { it.isNotEmpty() }
@@ -1638,7 +1639,8 @@ private suspend fun HomeViewModel.findNextUpEpisodeFromMetaSeed(
     val cacheKey = buildNextUpSeedCacheKey(progress, showUnairedNextUp)
     synchronized(cwNextUpResolutionCache) {
         if (cwNextUpResolutionCache.containsKey(cacheKey)) {
-            val cached = cwNextUpResolutionCache[cacheKey]
+            // The seed key has no watch time, so a re-watch hits the entry of the first watch.
+            val cached = cwNextUpResolutionCache[cacheKey]?.copy(lastWatched = progress.lastWatched)
             if (cached != null) {
                 // Recompute hasAired from the release date so a resolution cached
                 // while the episode was still unaired does not stay stuck as
@@ -2159,6 +2161,13 @@ internal fun isSeededAtOrBefore(
     return seedSeason < season || (seedSeason == season && seedEpisode <= episode)
 }
 
+/** True when the show's [currentSeed] is past the seed a Next Up card was built from; an unknown seed is not behind. */
+internal fun isSeedBehind(seedSeason: Int?, seedEpisode: Int?, currentSeed: Pair<Int, Int>?): Boolean {
+    if (seedSeason == null || seedEpisode == null || currentSeed == null) return false
+    val (season, episode) = currentSeed
+    return season > seedSeason || (season == seedSeason && episode > seedEpisode)
+}
+
 /**
  * Keeps an older-seed item the moment it resolves, so it survives its cycle being cancelled
  * (the seed is not resolved again: its resolution is cached). Dismissed items are not kept.
@@ -2179,19 +2188,28 @@ private fun ContinueWatchingItem.NextUp.withCachedEnrichment(
     cached: CachedNextUpItem?
 ): ContinueWatchingItem.NextUp {
     if (cached == null || cached.season != info.season || cached.episode != info.episode) return this
-    return copy(info = info.copy(
-        thumbnail = cached.thumbnail ?: info.thumbnail,
-        backdrop = cached.backdrop ?: info.backdrop,
-        poster = cached.poster ?: info.poster,
-        logo = cached.logo ?: info.logo,
-        name = cached.name.takeIf { it.isNotBlank() } ?: info.name,
-        episodeDescription = cached.episodeDescription ?: info.episodeDescription,
-        imdbRating = cached.imdbRating ?: info.imdbRating,
-        genres = cached.genres.ifEmpty { info.genres },
-        releaseInfo = cached.releaseInfo ?: info.releaseInfo,
-        contentLanguage = cached.contentLanguage ?: info.contentLanguage
-    ))
+    // The title stays this card's: a premiere cached as "TBA" would keep that name.
+    return copy(info = info.withEnrichmentFrom(cached.toNextUpInfo()).copy(episodeTitle = info.episodeTitle))
 }
+
+/**
+ * This card with the artwork and text [overlay] kept from an earlier enrichment of the same episode.
+ * Watch time, order and release flags stay this card's own: the overlay's date from when it was
+ * enriched, before a re-watch (Spec 203 L7-04).
+ */
+internal fun NextUpInfo.withEnrichmentFrom(overlay: NextUpInfo): NextUpInfo = withRefreshedAiring().copy(
+    name = overlay.name.takeIf { it.isNotBlank() } ?: name,
+    episodeTitle = overlay.episodeTitle ?: episodeTitle,
+    episodeDescription = overlay.episodeDescription ?: episodeDescription,
+    thumbnail = overlay.thumbnail ?: thumbnail,
+    poster = overlay.poster ?: poster,
+    backdrop = overlay.backdrop ?: backdrop,
+    logo = overlay.logo ?: logo,
+    imdbRating = overlay.imdbRating ?: imdbRating,
+    genres = overlay.genres.ifEmpty { genres },
+    releaseInfo = overlay.releaseInfo ?: releaseInfo,
+    contentLanguage = overlay.contentLanguage ?: contentLanguage
+)
 
 /** Applies enriched overlay from the previous enrichment cycle to avoid
  *  flickering between lightweight and enriched values during fresh builds. */
@@ -2210,32 +2228,9 @@ private suspend fun HomeViewModel.applyContinueWatchingEnrichmentOverlay(
                         cwEnrichedNextUpOverlay.remove(item.info.contentId)
                         return@map item
                     }
-                    // Recalculate hasAired from current time so stale overlays
-                    // don't keep episodes stuck in "upcoming".
-                    val effectiveOverlay = overlay.withRefreshedAiring()
-                    if (effectiveOverlay.hasAired != overlay.hasAired) {
-                        cwEnrichedNextUpOverlay[item.info.contentId] = effectiveOverlay
-                    }
-                    if (effectiveOverlay.sortTimestamp != item.info.sortTimestamp) sortChanged = true
-                    item.copy(info = item.info.copy(
-                        name = effectiveOverlay.name.takeIf { it.isNotBlank() } ?: item.info.name,
-                        episodeTitle = effectiveOverlay.episodeTitle ?: item.info.episodeTitle,
-                        episodeDescription = effectiveOverlay.episodeDescription ?: item.info.episodeDescription,
-                        thumbnail = effectiveOverlay.thumbnail ?: item.info.thumbnail,
-                        poster = effectiveOverlay.poster ?: item.info.poster,
-                        backdrop = effectiveOverlay.backdrop ?: item.info.backdrop,
-                        logo = effectiveOverlay.logo ?: item.info.logo,
-                        imdbRating = effectiveOverlay.imdbRating ?: item.info.imdbRating,
-                        genres = effectiveOverlay.genres.ifEmpty { item.info.genres },
-                        releaseInfo = effectiveOverlay.releaseInfo ?: item.info.releaseInfo,
-                        sortTimestamp = effectiveOverlay.sortTimestamp,
-                        isReleaseAlert = effectiveOverlay.isReleaseAlert,
-                        isNewSeasonRelease = effectiveOverlay.isNewSeasonRelease,
-                        hasAired = effectiveOverlay.hasAired,
-                        airDateLabel = effectiveOverlay.airDateLabel ?: item.info.airDateLabel,
-                        releaseTimestamp = effectiveOverlay.releaseTimestamp ?: item.info.releaseTimestamp,
-                        contentLanguage = effectiveOverlay.contentLanguage ?: item.info.contentLanguage
-                    ))
+                    val info = item.info.withEnrichmentFrom(overlay)
+                    if (info.sortTimestamp != item.info.sortTimestamp) sortChanged = true
+                    item.copy(info = info)
                 }
                 is ContinueWatchingItem.InProgress -> {
                     val overlay = cwEnrichedInProgressOverlay[item.progress.contentId] ?: return@map item
@@ -2409,7 +2404,13 @@ private fun HomeViewModel.publishBadgeUpdate(
             put(contentId, Long.MAX_VALUE)
         }
     }
-    fullyWatchedSeriesIds.transformWithValidation(allValidatedIds, revalidateAt) { current ->
+    // A show with an episode left unwatched can still be caught up past it, with its next
+    // release as check-again time (buildNextUpItem): the badge pass must not erase that.
+    fullyWatchedSeriesIds.transformWithValidation(
+        validatedIds = allValidatedIds,
+        revalidateAt = revalidateAt,
+        keepDeadlineIds = expandedNotFullyWatched
+    ) { current ->
         (current - expandedNotFullyWatched) + expandedFullyWatched
     }
 }

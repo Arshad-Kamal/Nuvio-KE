@@ -12,30 +12,42 @@ import java.io.InputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
 import java.util.Locale
 
+/** Simkl's two episode feeds. A `has_time: false` date is midnight of the air day in [homeZone]. */
+internal enum class SimklCalendarFeed(val homeZone: ZoneId) {
+    TV(ZoneId.of("America/New_York")),
+
+    /** Its episodes carry no season: the number is the one Simkl gives within that title (Spec 203 L5-11). */
+    ANIME(ZoneId.of("Asia/Tokyo"))
+}
+
 /**
- * Streaming parser for Simkl's `https://data.simkl.in/calendar/v2/tv.json` feed.
+ * Streaming parser for Simkl's `https://data.simkl.in/calendar/v2/tv.json` and `anime.json` feeds.
  *
  * The live payload is a wrapper `{"calendar": [...], "metadata": {"<simkl_id>": {...}}}` (~2.2 MB
  * uncompressed). Decoding via [decodeFromStream] avoids materializing the raw JSON string in RAM
  * alongside the decoded objects.
  */
 @OptIn(ExperimentalSerializationApi::class)
-object SimklCalendarParser {
+internal object SimklCalendarParser {
 
-    internal const val HORIZON_PAST_DAYS: Long = 1L
-    internal const val HORIZON_FUTURE_DAYS: Long = 33L
+    const val HORIZON_PAST_DAYS: Long = 1L
+    const val HORIZON_FUTURE_DAYS: Long = 33L
 
     /**
      * Bumped whenever a parse rule changes what an entry means, so caches from the old rule stop
      * counting as fresh ([CalendarCacheSnapshot.parseVersion]). 1: exact UTC midnight is a real
-     * air time (Spec 193 D1).
+     * air time (Spec 193 D1). 2: `has_time: false` is a day with no time (Spec 203 L5-02).
+     * 3: the anime feed is read too (Spec 203 L5-11).
      */
-    internal const val PARSE_VERSION: Int = 1
+    const val PARSE_VERSION: Int = 3
+
     private const val BUFFER_BYTES: Int = 64 * 1024
+    private const val ANIME_TYPE_MOVIE = "movie"
 
     private val json: Json = Json {
         ignoreUnknownKeys = true
@@ -45,12 +57,13 @@ object SimklCalendarParser {
 
     /**
      * Streams and filters [input] into normalized [SimklCalendarEntry] items within the
-     * `[yesterday, +33 days]` UTC horizon relative to [nowEpochMs].
+     * `[yesterday, +33 days]` UTC horizon relative to [nowEpochMs]. Specials are dropped, and so are
+     * the films the anime feed lists as an episode 1.
      *
      * Throws [kotlinx.serialization.SerializationException] or [java.io.IOException] on malformed
      * or unreadable input so callers can apply backoff without overwriting a good cached snapshot.
      */
-    fun parse(input: InputStream, nowEpochMs: Long): List<SimklCalendarEntry> {
+    fun parse(input: InputStream, nowEpochMs: Long, feed: SimklCalendarFeed): List<SimklCalendarEntry> {
         val payload = json.decodeFromStream(
             RawSimklCalendarPayload.serializer(),
             input.buffered(BUFFER_BYTES)
@@ -64,6 +77,7 @@ object SimklCalendarParser {
         for (raw in payload.calendar) {
             val simklId = raw.simklId ?: continue
             val meta = payload.metadata[simklId.toString()] ?: continue
+            if (meta.animeType == ANIME_TYPE_MOVIE) continue
             val showTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() } ?: continue
 
             val imdbId = normalizeImdbId(meta.ids?.imdb)
@@ -71,11 +85,11 @@ object SimklCalendarParser {
             if (imdbId == null && tmdbId == null) continue
 
             val rawEpisode = raw.episode ?: continue
-            val season = rawEpisode.season ?: continue
-            val episode = rawEpisode.episode ?: continue
-            if (season <= 0 || episode <= 0) continue
+            if (rawEpisode.season == null && feed == SimklCalendarFeed.TV) continue
+            if (rawEpisode.season != null && rawEpisode.season <= 0) continue
+            val episode = rawEpisode.episode?.takeIf { it > 0 } ?: continue
 
-            val parsedDate = parseAirDate(raw.date) ?: continue
+            val parsedDate = parseAirDate(raw.date, raw.hasTime, feed.homeZone) ?: continue
             if (parsedDate.airDate.isBefore(minDate) || parsedDate.airDate.isAfter(maxDate)) {
                 continue
             }
@@ -87,7 +101,7 @@ object SimklCalendarParser {
                 showTitle = showTitle,
                 posterPath = meta.poster?.trim()?.takeIf { it.isNotEmpty() },
                 fanartPath = meta.fanart?.trim()?.takeIf { it.isNotEmpty() },
-                season = season,
+                season = rawEpisode.season.takeIf { feed == SimklCalendarFeed.TV },
                 episode = episode,
                 episodeTitle = rawEpisode.title?.trim()?.takeIf { it.isNotEmpty() },
                 airInstantEpochMs = parsedDate.airInstantEpochMs,
@@ -117,19 +131,25 @@ object SimklCalendarParser {
      *
      * Simkl documents `date` as an air instant, always UTC ("convert to the user's local timezone
      * for display"), so every timestamp, exact UTC midnight included, is a real air time: Jeopardy!
-     * at 7 pm ET is `T00:00:00Z` of the next UTC day (Spec 193 D1). Only a bare `YYYY-MM-DD`
-     * (never seen in the feed; parsed defensively) has no air time.
+     * at 7 pm ET is `T00:00:00Z` of the next UTC day (Spec 193 D1). The exception is
+     * [hasTime] `false`: the timestamp is then a placeholder, midnight of the air day in
+     * [homeZone], and only that day is real. A bare `YYYY-MM-DD` (never seen in the feed;
+     * parsed defensively) has no air time either.
      */
-    private fun parseAirDate(raw: String?): ParsedAirDate? {
+    private fun parseAirDate(raw: String?, hasTime: Boolean?, homeZone: ZoneId): ParsedAirDate? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return try {
             when {
                 trimmed.contains('T') || trimmed.contains('t') -> {
                     val instant = OffsetDateTime.parse(trimmed).toInstant()
-                    ParsedAirDate(
-                        airDate = instant.atOffset(ZoneOffset.UTC).toLocalDate(),
-                        airInstantEpochMs = instant.toEpochMilli()
-                    )
+                    if (hasTime == false) {
+                        ParsedAirDate(airDate = instant.atZone(homeZone).toLocalDate(), airInstantEpochMs = null)
+                    } else {
+                        ParsedAirDate(
+                            airDate = instant.atOffset(ZoneOffset.UTC).toLocalDate(),
+                            airInstantEpochMs = instant.toEpochMilli()
+                        )
+                    }
                 }
 
                 else -> ParsedAirDate(airDate = LocalDate.parse(trimmed), airInstantEpochMs = null)
@@ -139,7 +159,7 @@ object SimklCalendarParser {
         }
     }
 
-    /** [airInstantEpochMs] is `null` only for a bare date (no air time). */
+    /** [airInstantEpochMs] is `null` when only the day is known. */
     private data class ParsedAirDate(
         val airDate: LocalDate,
         val airInstantEpochMs: Long?
@@ -156,6 +176,8 @@ object SimklCalendarParser {
         @SerialName("simkl_id")
         val simklId: Long? = null,
         val date: String? = null,
+        @SerialName("has_time")
+        val hasTime: Boolean? = null,
         @SerialName("finale_type")
         val finaleType: Int? = null,
         val episode: RawEpisode? = null
@@ -175,6 +197,8 @@ object SimklCalendarParser {
         val title: String? = null,
         val poster: String? = null,
         val fanart: String? = null,
+        @SerialName("anime_type")
+        val animeType: String? = null,
         val ids: RawShowIds? = null
     )
 

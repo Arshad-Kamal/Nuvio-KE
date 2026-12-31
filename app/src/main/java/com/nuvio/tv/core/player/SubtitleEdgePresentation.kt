@@ -28,6 +28,7 @@ internal const val SUBTITLE_SHADOW_COLOR: Int = 0xB3000000.toInt()
  * edge, so the file's own outline cannot be drawn and the user's edge is kept (upstream drops it).
  * [fixedTextSizeSp] null = the file's sizes apply (embedded sizes on, Media3's default fraction
  * for cues without one); otherwise the user's size, embedded sizes off.
+ * [roundedBox] (Spec 213) replaces both of Media3's boxes, the background and the window.
  */
 internal data class ExoSubtitleLook(
     val foregroundColor: Int,
@@ -35,17 +36,16 @@ internal data class ExoSubtitleLook(
     val windowColor: Int,
     val edgeType: Int,
     val edgeColor: Int,
-    val fixedTextSizeSp: Float?
+    val fixedTextSizeSp: Float?,
+    val roundedBox: RoundedSubtitleBox?
 )
 
 private const val SUBTITLE_BASE_TEXT_SIZE_SP = 24f
 
 internal fun exoSubtitleLook(style: SubtitleStyleSettings, ownSsaStyle: Boolean): ExoSubtitleLook {
-    val background = if (ownSsaStyle) Color.TRANSPARENT else style.backgroundColor
-    // Media3 paints a span background with the shadowed text paint, so under Drop shadow the box itself
-    // casts the shadow; the caption window is painted without it, so the box goes there instead
-    // (Spec 162 S10, A8 Y3-20, upstream 80f38da24; sandbox spec-162-m1-subtitle-fixes stage 2).
-    val boxAsWindow = style.edgeStyle == SubtitleEdgeStyle.DROP_SHADOW && (background ushr 24) > 0
+    val roundedBox = if (ownSsaStyle) null else style.exoRoundedBox()
+    val background = if (ownSsaStyle || roundedBox != null) Color.TRANSPARENT else style.backgroundColor
+    val boxAsWindow = !ownSsaStyle && style.exoBoxAsWindow()
     return ExoSubtitleLook(
         foregroundColor = if (ownSsaStyle) Color.WHITE else style.textColor,
         backgroundColor = if (boxAsWindow) Color.TRANSPARENT else background,
@@ -56,20 +56,30 @@ internal fun exoSubtitleLook(style: SubtitleStyleSettings, ownSsaStyle: Boolean)
             SubtitleEdgeStyle.DROP_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
         },
         edgeColor = if (style.edgeStyle == SubtitleEdgeStyle.DROP_SHADOW) SUBTITLE_SHADOW_COLOR else style.outlineColor,
-        fixedTextSizeSp = if (ownSsaStyle) null else SUBTITLE_BASE_TEXT_SIZE_SP * (style.size / 100f)
+        fixedTextSizeSp = if (ownSsaStyle) null else SUBTITLE_BASE_TEXT_SIZE_SP * (style.size / 100f),
+        roundedBox = roundedBox
     )
 }
 
 /**
+ * Media3 paints a span background with the shadowed text paint, so under Drop shadow the box itself
+ * casts the shadow; the caption window is painted without it, so the box goes there instead
+ * (Spec 162 S10, A8 Y3-20, upstream 80f38da24; sandbox spec-162-m1-subtitle-fixes stage 2).
+ */
+internal fun SubtitleStyleSettings.exoBoxAsWindow(): Boolean =
+    edgeStyle == SubtitleEdgeStyle.DROP_SHADOW && (backgroundColor ushr 24) > 0
+
+/**
  * Applies the user's subtitle look to an ExoPlayer [SubtitleView]: size, font and weight (the
  * user's font from [UserSubtitleTypefaces], Spec 132, else [SubtitleTypefaces], Spec 135), colours, edge and the bottom offset (a fraction of the view's
- * height plus an extra padding once laid out).
+ * height plus an extra padding once laid out). [box] is the view's own: its cues draw the rounded box from it.
  * [textScale] scales the user's fixed size (the Settings preview draws a smaller frame). One home
  * for the player and the Settings preview (Spec 31 PB6).
  */
 internal fun SubtitleView.applySubtitleLook(
     style: SubtitleStyleSettings,
     ownSsaStyle: Boolean,
+    box: SubtitleBox,
     textScale: Float = 1f
 ) {
     val look = exoSubtitleLook(style, ownSsaStyle)
@@ -80,6 +90,8 @@ internal fun SubtitleView.applySubtitleLook(
         setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, fixedTextSizeSp * textScale)
     }
     setApplyEmbeddedFontSizes(fixedTextSizeSp == null)
+    // setStyle redraws the line on screen, so it takes the new box too.
+    box.rounded = look.roundedBox
     setStyle(
         CaptionStyleCompat(
             look.foregroundColor,
@@ -168,33 +180,71 @@ internal class SubtitleOutlineWidthSpan(private val level: Int) : CharacterStyle
 internal fun SubtitleStyleSettings.exoOutlineWidthLevel(): Int? =
     outlineWidth.coerceIn(OUTLINE_WIDTH_MIN, OUTLINE_WIDTH_MAX).takeIf { edgeStyle == SubtitleEdgeStyle.OUTLINE }
 
-/** This text cue with [SubtitleOutlineWidthSpan] over its text; a bitmap or empty cue, or a null [level], unchanged. */
-internal fun Cue.withOutlineWidth(level: Int?): Cue {
+/** This text cue with [spans] over its text; a bitmap or empty cue, or no spans, unchanged. */
+private fun Cue.withSpans(spans: List<Any>): Cue {
     val text = text
-    if (level == null || text.isNullOrEmpty()) return this
+    if (spans.isEmpty() || text.isNullOrEmpty()) return this
     val spannable = SpannableString(text)
-    spannable.setSpan(SubtitleOutlineWidthSpan(level), 0, spannable.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+    spans.forEach { spannable.setSpan(it, 0, spannable.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE) }
     return buildUpon().setText(spannable).build()
 }
 
 /**
- * Spec 172 S4: the last text output before Media3's, adding [SubtitleOutlineWidthSpan] to every text cue
- * ([withOutlineWidth]); a width change shows from the next cue. Null level (edge not Outline): cues pass as they are.
+ * What the last text output does to each ExoPlayer text cue: [outlineLevel] = [exoOutlineWidthLevel];
+ * [hugBox] = [exoBoxAsWindow], the box is the caption window and must hug the text ([withBoxHuggingText]). The
+ * output does not know the track, so [hugBox] also holds on an SSA track drawn in its own style (no box there):
+ * a no-op, as Media3 1.8.0's SsaParser (like Cea608Decoder) never sets a cue size. [box] = what every cue's
+ * [SubtitleBoxSpan] draws from, set with Sharp corners too, so the line on screen can turn rounded.
  */
-internal class OutlineWidthTextOutput(
+internal data class ExoCueStyle(val outlineLevel: Int?, val hugBox: Boolean, val box: SubtitleBox? = null) {
+    val isNeutral: Boolean get() = outlineLevel == null && !hugBox && box == null
+}
+
+internal fun SubtitleStyleSettings.exoCueStyle(box: SubtitleBox?): ExoCueStyle =
+    ExoCueStyle(exoOutlineWidthLevel(), exoBoxAsWindow(), box)
+
+/**
+ * Spec 199 S1 (12/F37): Media3 1.8.0 `SubtitlePainter` widens a cue that carries a size (every WebVTT cue: 1.0 by
+ * default) to the full sized width, and the caption window spans it: a full-width band where the box is the window
+ * ([exoBoxAsWindow]). Without the size the window hugs the text, as on SRT; the cue then wraps at the full width.
+ * Bitmap and empty cues, and a cue with its own window colour (CEA-708, which ours does not paint), stay as they are.
+ */
+internal fun Cue.withBoxHuggingText(): Cue {
+    if (text.isNullOrEmpty() || windowColorSet || size == Cue.DIMEN_UNSET) return this
+    return buildUpon().setSize(Cue.DIMEN_UNSET).build()
+}
+
+/** This cue with [style]'s spans and, under [ExoCueStyle.hugBox], [withBoxHuggingText]: one home for both cue paths. */
+internal fun Cue.withExoCueStyle(style: ExoCueStyle): Cue {
+    val spanned = withSpans(
+        listOfNotNull(
+            style.outlineLevel?.let(::SubtitleOutlineWidthSpan),
+            style.box?.let { SubtitleBoxSpan(it, textAlignment) }
+        )
+    )
+    return if (style.hugBox) spanned.withBoxHuggingText() else spanned
+}
+
+/**
+ * Spec 172 S4 / Spec 199 S1: the last text output before Media3's, styling every cue ([withExoCueStyle]); a style
+ * change shows from the next cue, but the rounded box at once ([SubtitleBox]). A neutral style: cues pass as they are.
+ */
+internal class ExoCueStyleTextOutput(
     private val delegate: TextOutput,
-    private val level: () -> Int?
+    private val style: () -> ExoCueStyle
 ) : TextOutput {
     override fun onCues(cueGroup: CueGroup) {
-        val current = level() ?: return delegate.onCues(cueGroup)
-        delegate.onCues(CueGroup(cueGroup.cues.map { it.withOutlineWidth(current) }, cueGroup.presentationTimeUs))
+        val current = style()
+        if (current.isNeutral) return delegate.onCues(cueGroup)
+        delegate.onCues(CueGroup(cueGroup.cues.map { it.withExoCueStyle(current) }, cueGroup.presentationTimeUs))
     }
 
     // why: TextRenderer still calls both overloads (see SdhFilteringTextOutput); forward this one styled too.
     @Suppress("DEPRECATION")
     @Deprecated("Uses the deprecated Media3 callback for text outputs.")
     override fun onCues(cues: List<Cue>) {
-        val current = level() ?: return delegate.onCues(cues)
-        delegate.onCues(cues.map { it.withOutlineWidth(current) })
+        val current = style()
+        if (current.isNeutral) return delegate.onCues(cues)
+        delegate.onCues(cues.map { it.withExoCueStyle(current) })
     }
 }

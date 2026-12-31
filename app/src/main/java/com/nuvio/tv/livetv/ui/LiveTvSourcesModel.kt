@@ -48,10 +48,10 @@ data class SourceRow(
 
 /**
  * A guide preset offered on Sources (Spec 55 S2; the Pluto row of Spec 38 S2 stage 6 and the India
- * row of Spec 49 D27 F5 are two of them). [channels] = listed channels it fits; [sourceName] =
- * the one source holding them all, null when several do.
+ * row of Spec 49 D27 F5 are two of them). [channels] = listed channels it fits; [sourceId] and
+ * [sourceName] = the one source holding them all, null when several do.
  */
-data class PresetSuggestion(val preset: GuidePreset, val channels: Int, val sourceName: String?)
+data class PresetSuggestion(val preset: GuidePreset, val channels: Int, val sourceId: String?, val sourceName: String?)
 
 /**
  * One header guide Sources offers (Spec 55 S1): [country] read from its file name, [channels] =
@@ -88,8 +88,8 @@ data class HeaderSuggestion(
  */
 data class PackOffer(val summary: PackSummary? = null, val adding: Boolean = false, val error: String? = null)
 
-/** One hidden channel, for Sources > Hidden channels. */
-data class HiddenRow(val key: String, val name: String, val sourceName: String?)
+/** One hidden channel, for Sources > Hidden channels; [sourceId] is the channel's source, named [sourceName] when it still exists. */
+data class HiddenRow(val key: String, val name: String, val sourceId: String, val sourceName: String?)
 
 /** How long ago a source refreshed, as the row says it (stage 14). */
 sealed interface RefreshAge {
@@ -164,7 +164,7 @@ object LiveTvSourcesModel {
             }
             if (fits.isEmpty()) return@mapNotNull null
             val holder = fits.mapTo(HashSet()) { it.sourceId }.singleOrNull()
-            PresetSuggestion(preset, fits.size, holder?.let { id -> sources.firstOrNull { it.id == id }?.name })
+            PresetSuggestion(preset, fits.size, holder, holder?.let { id -> sources.firstOrNull { it.id == id }?.name })
         }.sortedByDescending { it.channels }
     }
 
@@ -209,7 +209,8 @@ object LiveTvSourcesModel {
     internal fun guideName(host: String, country: String?): String {
         if (country == null) return host
         val label = host.removePrefix("www.").substringBefore('.').takeIf { it.length >= 3 } ?: host
-        return "$label ${LiveTvModel.countryName(country)}"
+        // Stored as the record's name: English, like every stored name (Spec 192 T1c.3).
+        return "$label ${LiveTvModel.englishCountryName(country)}"
     }
 
     /** Spec 109 D11 precedence: Refreshing > Expired > Failed/Partial > Waiting > Expires in n days > Lost > OK. */
@@ -260,7 +261,7 @@ object LiveTvSourcesModel {
         if (keys.isEmpty()) return emptyList()
         val names = sources.associate { it.id to it.name }
         return channels.filter { it.key in keys }
-            .map { HiddenRow(it.key, it.shownName, names[it.sourceId]) }
+            .map { HiddenRow(it.key, it.shownName, it.sourceId, names[it.sourceId]) }
             .sortedBy { it.name.lowercase() }
     }
 

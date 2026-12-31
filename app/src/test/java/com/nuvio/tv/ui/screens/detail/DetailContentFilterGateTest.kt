@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Spec 117 S8b (P8, M1 stages 7, 7b): what Detail's content-filter gate decides for a title. */
@@ -60,6 +61,14 @@ class DetailContentFilterGateTest {
             gate().judge(meta("Zombie Night"), lookup)
         )
         assertEquals("a hit by words decides without waiting", emptyList<Any>(), waits)
+    }
+
+    @Test
+    fun `the filters may hide a title while they filter or are broken, not while previewing or with none on`() {
+        assertTrue(gate().mayHide)
+        assertTrue(DetailFilterGate.broken("Zayn").mayHide)
+        assertFalse(gate(preview = true).mayHide)
+        assertFalse(DetailFilterGate.of(null, "Zayn").mayHide)
     }
 
     @Test

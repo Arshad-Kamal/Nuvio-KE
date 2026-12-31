@@ -28,6 +28,7 @@ import com.nuvio.tv.core.assessment.DeviceAssessmentApplier
 import com.nuvio.tv.core.assessment.DeviceAssessmentEngine
 import com.nuvio.tv.core.assessment.ProfileKind
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
+import com.nuvio.tv.core.player.NuvioExoPlayerPerformanceHelper
 import com.nuvio.tv.core.player.MemoryUsageStatus
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.ui.theme.NuvioPrimitives
@@ -244,7 +245,10 @@ private fun LazyListScope.assessmentResultItems(res: AssessmentResult, state: De
                 label = stringResource(R.string.assessment_header_device),
                 value = stringResource(
                     R.string.assessment_header_device_value,
-                    res.header.deviceRamLabel,
+                    NuvioExoPlayerPerformanceHelper.shownRamLabel(
+                        res.header.deviceRamLabel,
+                        stringResource(R.string.device_ram_unknown)
+                    ),
                     res.header.safeLimitMb,
                     res.header.warningLimitMb
                 )
@@ -303,22 +307,12 @@ private fun LazyListScope.assessmentResultItems(res: AssessmentResult, state: De
     }
     res.profiles.forEach { profile ->
         item(key = "assessment_profile_${profile.kind}") {
-            val values = if (profile.minCappedFromMs != null) {
-                stringResource(
-                    R.string.assessment_profile_values_capped,
-                    profile.initialBufferMs / 1000,
-                    profile.rebufferMs / 1000,
-                    profile.minBufferMs / 1000,
-                    profile.minCappedFromMs / 1000
-                )
-            } else {
-                stringResource(
-                    R.string.assessment_profile_values,
-                    profile.initialBufferMs / 1000,
-                    profile.rebufferMs / 1000,
-                    profile.minBufferMs / 1000
-                )
-            }
+            val values = stringResource(
+                R.string.assessment_profile_values,
+                profile.initialBufferMs / 1000,
+                profile.rebufferMs / 1000,
+                profile.minBufferMs / 1000
+            )
             val suggested = res.suggestedProfile == profile.kind
             SettingsSwitchRow(
                 title = if (suggested) {

@@ -1,5 +1,6 @@
 package com.nuvio.tv.domain.contentfilter
 
+import com.nuvio.tv.data.repository.NO_MDBLIST_AGE
 import com.nuvio.tv.core.di.NetworkModule
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.data.mapper.toDomain
@@ -184,7 +185,7 @@ class RatingTrustSouthParkTest {
         // Positive control: an honest kids series looked up the same way stays (a failed lookup would hide it).
         coEvery { metaRepository.getMeta(any(), any(), "search-dal") } returns
             flowOf(NetworkResult.Success(meta("TV-Y7", dalmatians)))
-        val filter = CatalogRatingFilter(metaRepository)
+        val filter = CatalogRatingFilter(metaRepository, NO_MDBLIST_AGE)
         listOf(ALL_AGES, OLDER_KIDS).forEach { cap ->
             val catalog = filter.filter(
                 row(parsedPreview("sp", "TV-Y", southPark), parsedPreview("dal", "TV-Y7", dalmatians)), cap, lookUpUnratedSeries = false
@@ -200,7 +201,7 @@ class RatingTrustSouthParkTest {
 
     @Test
     fun `a catalog row hides Seinfeld under Teens (Arshad Q1)`() = runTest {
-        val out = CatalogRatingFilter(mockk()).filter(
+        val out = CatalogRatingFilter(mockk(), NO_MDBLIST_AGE).filter(
             row(parsedPreview("seinfeld", "TV-PG", seinfeld), parsedPreview("simpsons", "TV-14", simpsons)),
             TEENS,
             lookUpUnratedSeries = false

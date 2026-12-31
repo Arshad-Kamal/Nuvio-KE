@@ -19,6 +19,7 @@ import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
+import com.nuvio.tv.data.local.SubtitleBoxCorners
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
 import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
@@ -424,6 +425,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setSubtitleAutoSyncEnabled(enabled)
     }
 
+    suspend fun setSubtitlesAfterRewind(enabled: Boolean) {
+        playerSettingsDataStore.setSubtitlesAfterRewind(enabled)
+    }
+
     suspend fun setSubtitleShowOnlyPreferredLanguages(enabled: Boolean) {
         playerSettingsDataStore.setSubtitleShowOnlyPreferredLanguages(enabled)
     }
@@ -462,6 +467,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setSubtitleOutlineColor(color: Int) {
         playerSettingsDataStore.setSubtitleOutlineColor(color)
+    }
+
+    suspend fun setSubtitleBoxCorners(corners: SubtitleBoxCorners) {
+        playerSettingsDataStore.setSubtitleBoxCorners(corners)
     }
 
     suspend fun setSubtitleOutlineWidth(width: Int) {

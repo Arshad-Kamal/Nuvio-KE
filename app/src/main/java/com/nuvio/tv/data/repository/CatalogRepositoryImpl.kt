@@ -29,7 +29,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -147,14 +149,16 @@ class CatalogRepositoryImpl @Inject constructor(
         skipStep: Int,
         extraArgs: Map<String, String>,
         supportsSkip: Boolean,
-        packGate: Boolean
+        packGate: Boolean,
+        networkLimit: Semaphore?
     ): Flow<NetworkResult<CatalogRow>> = flow {
         emit(NetworkResult.Loading)
         val cap = activeRatingCap.current()
         val gate = if (packGate) contentFilter.open() else null
         val isSearch = "search" in extraArgs
         fun fetchPage(pageSkip: Int) = fetchCatalog(
-            addonBaseUrl, addonId, addonName, catalogId, catalogName, type, pageSkip, skipStep, extraArgs, supportsSkip
+            addonBaseUrl, addonId, addonName, catalogId, catalogName, type, pageSkip, skipStep, extraArgs, supportsSkip,
+            networkLimit
         )
         // The cap first (a title it removes never reaches the packs), then the packs.
         suspend fun visibleOf(page: CatalogRow, wait: Boolean): CatalogContentFilter.Gated {
@@ -226,7 +230,8 @@ class CatalogRepositoryImpl @Inject constructor(
         skip: Int,
         skipStep: Int,
         extraArgs: Map<String, String>,
-        supportsSkip: Boolean
+        supportsSkip: Boolean,
+        networkLimit: Semaphore?
     ): Flow<NetworkResult<SourcedRow>> = flow {
         // Runs on IO (flowOn below): the disk-row decode, row building and cache-blob
         // encode must not run on the collecting (Main) thread.
@@ -279,8 +284,13 @@ class CatalogRepositoryImpl @Inject constructor(
             "Fetching catalog addonId=$addonId addonName=$addonName type=$type catalogId=$catalogId skip=$skip skipStep=$skipStep supportsSkip=$supportsSkip host=${url.safeHost()}"
         )
 
-        val healthT0 = android.os.SystemClock.elapsedRealtime()
-        when (val result = safeApiCall(context) { api.getCatalog(url) }) {
+        // Set once the call may run, so a wait for a permit is not counted as the addon's time.
+        var healthT0 = 0L
+        suspend fun callAddon(): NetworkResult<CatalogResponseDto> {
+            healthT0 = android.os.SystemClock.elapsedRealtime()
+            return safeApiCall(context) { api.getCatalog(url) }
+        }
+        when (val result = networkLimit?.withPermit { callAddon() } ?: callAddon()) {
             is NetworkResult.Success -> {
                 healthStore.recordAddonOutcome(addonBaseUrl, HealthOutcome.SUCCESS, android.os.SystemClock.elapsedRealtime() - healthT0)
                 val catalogRow = buildCatalogRow(

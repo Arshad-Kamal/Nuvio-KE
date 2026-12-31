@@ -22,7 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Spec 181 P111 (D2): [NuvioTheme] remembers `typography` (keyed on `appFont`), `textStyles`
+ * Spec 181 P111 (D2): [NuvioTheme] remembers `typography` (keyed on `appFont` and `nastaliq`), `textStyles`
  * (keyed on `typography`), `materialColorScheme` and `extendedColors` (both keyed on
  * `colorScheme`), so an unrelated re-run of `NuvioTheme` keeps the same instances and skips
  * readers of those locals, while `appFont`, `appTheme`, and `amoledMode` changes update the

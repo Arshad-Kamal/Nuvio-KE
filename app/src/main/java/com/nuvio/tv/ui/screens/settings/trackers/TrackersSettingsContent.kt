@@ -154,7 +154,7 @@ internal fun TrackersSettingsContent(
         }
     }
 
-    val names = state.rows.map { it.name }
+    val names = trackerSubtitleNames(state.rows.map { it.name })
     SettingsPane(
         title = stringResource(R.string.settings_trackers),
         subtitle = when (names.size) {
@@ -209,7 +209,7 @@ internal fun TrackersSettingsContent(
             item(key = "trackers_related_source") {
                 MarqueeValueRow(
                     label = stringResource(R.string.trackers_related_source_title),
-                    value = relatedSourceName(state.relatedSource, state),
+                    value = relatedSourceName(state.relatedSourceInUse(), state),
                     onClick = { relatedPickerOpen = true },
                     helper = stringResource(
                         if (state.relatedSourceEnabled) R.string.trackers_related_source_subtitle else R.string.trackers_needs_tracker
@@ -342,7 +342,7 @@ internal fun TrackersSettingsContent(
                     )
                 )
             },
-            selectedValue = state.relatedSource,
+            selectedValue = state.relatedSourceInUse(),
             onSelect = { source ->
                 viewModel.selectRelatedSource(source)
                 relatedPickerOpen = false
@@ -400,6 +400,17 @@ private fun sourceName(source: TrackingSource, state: TrackersUiState): String {
     val id = source.providerId ?: return stringResource(R.string.trackers_source_nuvio)
     return state.rows.firstOrNull { it.id == id }?.name ?: source.storageId
 }
+
+/** Every tracker's name in the one or two places a subtitle has: "A, B" and "C" for three. */
+internal fun trackerSubtitleNames(names: List<String>): List<String> =
+    if (names.size <= 2) names else listOf(names.dropLast(1).joinToString(", "), names.last())
+
+/**
+ * The source Details reads now ([RelatedTitlesSource.effective]): TMDB while the chosen tracker is not connected. The
+ * choice itself is kept and applies again on reconnect (Spec 106 S4a).
+ */
+internal fun TrackersUiState.relatedSourceInUse(): RelatedTitlesSource =
+    relatedSource.takeIf { it in relatedChoices } ?: RelatedTitlesSource.TMDB
 
 @Composable
 private fun relatedSourceName(source: RelatedTitlesSource, state: TrackersUiState): String = when (source) {

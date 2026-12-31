@@ -72,6 +72,8 @@ class CalendarAgendaBuilderTest {
 
         assertEquals(1, agenda.days.size)
         assertEquals(listOf("tt1000001", "tmdb:42"), agenda.days.single().episodes.map { it.contentId })
+        // Its picked artwork is found by every id the series is known by (Spec 211).
+        assertEquals(listOf(setOf("tt1000001"), setOf("tv:tmdb:42")), agenda.days.single().episodes.map { it.titleKeys })
     }
 
     @Test
@@ -401,6 +403,33 @@ class CalendarAgendaBuilderTest {
     }
 
     @Test
+    fun `anime cards show Simkl's title and number, with no tick or chip, and stay apart per title`() {
+        val followed = listOf(followedSeries(contentId = "tt1000001", name = "Show A", imdbId = "tt1000001"))
+        fun anime(simklId: Long, title: String, episode: Int, iso: String) = calendarEntry(
+            simklId = simklId, showTitle = title, imdbId = "tt1000001", season = null, episode = episode, isoInstant = iso
+        )
+        val entries = listOf(
+            anime(1, "Show A Season 2", 1, "2026-12-05T10:00:00Z"),
+            anime(2, "Show A Side Stories", 1, "2026-12-05T11:00:00Z"),
+            anime(2, "Show A Side Stories", 1, "2026-12-05T11:00:00Z"),
+            calendarEntry(imdbId = "tt1000001", season = 1, episode = 1, isoInstant = "2026-12-05T12:00:00Z")
+        )
+        val watched = mapOf("tt1000001" to setOf(1 to 1, 0 to 1))
+
+        val episodes = buildCalendarAgenda(followed, entries, watched, nowMs, horizonEndMs, utc).days.single().episodes
+
+        assertEquals(listOf("Show A Season 2", "Show A Side Stories", "Show A"), episodes.map { it.seriesName })
+        assertEquals(listOf(null, null, 1), episodes.map { it.season })
+        assertEquals(listOf(false, false, true), episodes.map { it.isWatched })
+        assertEquals(
+            listOf(CalendarEpisodeChip.NONE, CalendarEpisodeChip.NONE, CalendarEpisodeChip.PREMIERE),
+            episodes.map { it.chip }
+        )
+        assertEquals(3, episodes.map { it.key }.distinct().size)
+        assertEquals(setOf("tt1000001"), episodes.map { it.contentId }.toSet())
+    }
+
+    @Test
     fun `returns empty agenda with zero indices when followed series and calendar entries never match`() {
         val followed = listOf(followedSeries(contentId = "tt1000001", name = "Followed Show", imdbId = "tt1000001"))
         val entries = listOf(
@@ -513,8 +542,9 @@ class CalendarAgendaBuilderTest {
     private fun calendarEntry(
         imdbId: String? = null,
         tmdbId: Long? = null,
-        season: Int,
+        season: Int?,
         episode: Int,
+        simklId: Long = 1000L + episode,
         isoInstant: String? = null,
         airDateIso: String = isoInstant?.substringBefore('T') ?: "2026-12-05",
         hasAirTime: Boolean = isoInstant != null,
@@ -523,7 +553,7 @@ class CalendarAgendaBuilderTest {
         posterPath: String? = null,
         fanartPath: String? = null
     ): SimklCalendarEntry = SimklCalendarEntry(
-        simklId = 1000L + episode,
+        simklId = simklId,
         imdbId = imdbId,
         tmdbId = tmdbId,
         showTitle = showTitle,

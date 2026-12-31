@@ -87,7 +87,6 @@ class StartupSyncServiceTest {
             profileSettingsSyncService = profileSettingsSync,
             profileSyncService = profileSync,
             addonRepository = mockk(relaxed = true),
-            watchProgressRepository = mockk(relaxed = true),
             libraryRepository = mockk(relaxed = true),
             watchProgressPreferences = mockk(relaxed = true),
             profileManager = profileManager,

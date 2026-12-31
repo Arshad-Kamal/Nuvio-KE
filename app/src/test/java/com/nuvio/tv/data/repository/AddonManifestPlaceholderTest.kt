@@ -27,6 +27,7 @@ import org.junit.Test
 import retrofit2.Response
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -357,6 +358,38 @@ class AddonManifestPlaceholderTest {
         assertEquals(goodBefore + 1, harness.callsTo("good.example"))
     }
 
+    /** Spec 219 L15-02: only sync-now asks past the HTTP cache, and a failed one keeps the manifest it had. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `sync-now asks the addon itself, start-up and background reads may use the cache`() = runTest {
+        val now = AtomicLong(0L)
+        val names = MutableStateFlow(emptyMap<String, String>())
+        var version = REAL_VERSION
+        val harness = newRepository(
+            userSetNames = names,
+            reachable = true,
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            clock = { now.get() },
+            manifestVersion = { version }
+        )
+        val installed = harness.repository.getInstalledAddons()
+        installed.first { it.singleOrNull()?.version == REAL_VERSION }
+        now.set(MANIFEST_CACHE_TTL_MS + 1)
+        names.value = mapOf(addonUrl to "recompute")
+        assertTrue("start-up and the background sweep", harness.cacheControls.size >= 2)
+        assertTrue(harness.cacheControls.all { it == null })
+
+        val before = harness.cacheControls.size
+        version = "2.0.0"
+        harness.repository.refreshAllManifests()
+        assertEquals(listOf<String?>(AddonApi.ASK_ADDON), harness.cacheControls.drop(before))
+        assertEquals("2.0.0", installed.first().single().version)
+
+        harness.reachable.set(false)
+        harness.repository.refreshAllManifests()
+        assertEquals("a failed sync-now", "2.0.0", installed.first().single().version)
+    }
+
     /**
      * L5-68 / FR-22: a move pushes the addon list to the account only when the stored order
      * actually changed (AddonPreferences.moveAddon returned true).
@@ -389,7 +422,9 @@ class AddonManifestPlaceholderTest {
         val addonSyncService: AddonSyncService,
         val manifestCalls: AtomicInteger,
         val reachable: AtomicBoolean,
-        val callsByHost: ConcurrentHashMap<String, AtomicInteger>
+        val callsByHost: ConcurrentHashMap<String, AtomicInteger>,
+        /** The Cache-Control each manifest request carried, null for none; oldest first. */
+        val cacheControls: List<String?>
     ) {
         fun callsTo(host: String): Int = callsByHost[host]?.get() ?: 0
     }
@@ -409,7 +444,9 @@ class AddonManifestPlaceholderTest {
         val callsByHost = ConcurrentHashMap<String, AtomicInteger>()
         val isReachable = AtomicBoolean(reachable)
         val api = mockk<AddonApi>()
-        coEvery { api.getManifest(any()) } coAnswers {
+        val cacheControls = CopyOnWriteArrayList<String?>()
+        coEvery { api.getManifest(any(), any()) } coAnswers {
+            cacheControls += secondArg<String?>()
             manifestCalls.incrementAndGet()
             val manifestUrl = firstArg<String>()
             callsByHost.getOrPut(java.net.URI(manifestUrl).host) { AtomicInteger() }.incrementAndGet()
@@ -445,7 +482,8 @@ class AddonManifestPlaceholderTest {
             addonSyncService = addonSyncService,
             manifestCalls = manifestCalls,
             reachable = isReachable,
-            callsByHost = callsByHost
+            callsByHost = callsByHost,
+            cacheControls = cacheControls
         )
     }
 }

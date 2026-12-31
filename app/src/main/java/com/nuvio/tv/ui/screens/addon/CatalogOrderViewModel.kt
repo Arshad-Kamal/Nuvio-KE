@@ -214,7 +214,8 @@ class CatalogOrderViewModel @Inject constructor(
                 val folderCounts = collections.associate { homeCollectionKey(it.id) to it.folders.size }
                 val inputs = OrderInputs(
                     addonEntries = HomeCatalogOrdering.buildAddonCatalogEntries(addons),
-                    collectionEntries = HomeCatalogOrdering.buildCollectionEntries(collections),
+                    // The screen labels collection rows from folderCounts (collections_row_folders), not addonName.
+                    collectionEntries = HomeCatalogOrdering.buildCollectionEntries(collections) { "" },
                     // WeTrakr's first, as Home admits them (resolveHomeCatalogOrder): new keys of both lead alike.
                     trackerListEntries = weTrakrLists?.let(::weTrakrOrderEntries).orEmpty() +
                         mdbListIndex?.let(::mdbListOrderEntries).orEmpty(),

@@ -109,12 +109,12 @@ internal fun <T> splitEagerLazy(
 }
 
 /**
- * Catalog-row publish debounce: 150 ms for the first render (batches near-simultaneous arrivals
- * into one heavy pass), then by catalog loads still pending (placeholders are already visible, so
- * bulk loading batches harder), 80 ms when idle.
+ * Catalog-row publish debounce, by catalog loads still pending: while no loaded row was published yet
+ * ([noRowsYet]) 150 ms (batches near-simultaneous arrivals into one heavy pass), later longer
+ * (placeholders are already visible, so bulk loading batches harder), 80 ms when idle.
  */
-internal fun catalogUpdateDebounceMs(firstRender: Boolean, pending: Int): Long = when {
-    firstRender -> 150L
+internal fun catalogUpdateDebounceMs(noRowsYet: Boolean, pending: Int): Long = when {
+    noRowsYet && pending > 0 -> 150L
     pending > 8 -> 300L
     pending > 3 -> 250L
     pending > 0 -> 200L

@@ -3,6 +3,7 @@ package com.nuvio.tv.core.contentfilter
 import com.nuvio.tv.domain.contentfilter.ContentFilter
 import com.nuvio.tv.domain.contentfilter.FilterSubject
 import com.nuvio.tv.domain.model.MetaPreview
+import java.util.Locale
 
 /** What a gate does with one title (Spec 122 V2). */
 sealed interface TitleVerdict {
@@ -101,14 +102,29 @@ fun TitleTagLookup.verdictOf(filter: ContentFilter, item: MetaPreview): TitleVer
 private const val ANIMATION = "Animation"
 
 /**
+ * The English genre names TMDB, TVDB and IMDb send, lowercase. A name outside them may be a pack's genre in
+ * another language (AIOMetadata passes TMDB's localised names on: `Horreur`), so its row can't decide.
+ */
+private val ENGLISH_GENRES = setOf(
+    "action", "action & adventure", "adventure", "animation", "anime", "awards show", "biography", "children",
+    "comedy", "crime", "documentary", "drama", "family", "fantasy", "film-noir", "food", "game show", "game-show",
+    "history", "home and garden", "horror", "indie", "kids", "martial arts", "mini-series", "music", "musical",
+    "mystery", "news", "podcast", "politics", "reality", "reality-tv", "romance", "sci-fi", "sci-fi & fantasy",
+    "science fiction", "short", "soap", "sport", "sports", "suspense", "talk", "talk show", "talk-show", "thriller",
+    "travel", "tv movie", "war", "war & politics", "western"
+)
+
+/**
  * Spec 168 H1 (D4, D4a): whether the row's own keywords may stand in for TMDB tags: it carries some along with
  * AIOMetadata's `_tmdbId` (so another addon's `keywords` field, whatever it means there, never skips the TMDB
- * check; review 39cc1438) and its genres (genre packs and the Animation checks need them; review 1542f651), and it
+ * check; review 39cc1438) and its genres (genre packs and the Animation checks need them; review 1542f651), all of
+ * them English ([ENGLISH_GENRES], as those checks compare English names; Spec 202 L5-05), and it
  * is not an Animation movie while [filter] matches Japanese animation (movie
  * rows carry no original language, which only that pack needs from TMDB).
  */
 private fun MetaPreview.decidesOnRowKeywords(filter: ContentFilter): Boolean =
     !tmdbKeywordNames.isNullOrEmpty() && tmdbId != null && genres.any { it.isNotBlank() } &&
+        genres.all { it.isBlank() || it.trim().lowercase(Locale.ROOT) in ENGLISH_GENRES } &&
         !(filter.matchesJapaneseAnimation && TitleKind.fromType(apiType) == TitleKind.MOVIE && hasGenre(ANIMATION))
 
 private fun MetaPreview.hasGenre(name: String): Boolean = genres.any { it.trim().equals(name, ignoreCase = true) }

@@ -17,8 +17,33 @@ class SimklCalendarParserTest {
 
     private val nowEpochMs: Long = Instant.parse("2026-12-05T12:00:00Z").toEpochMilli()
 
-    private fun parse(json: String, nowMs: Long = nowEpochMs): List<SimklCalendarEntry> =
-        SimklCalendarParser.parse(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)), nowMs)
+    private fun parse(
+        json: String,
+        nowMs: Long = nowEpochMs,
+        feed: SimklCalendarFeed = SimklCalendarFeed.TV
+    ): List<SimklCalendarEntry> =
+        SimklCalendarParser.parse(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)), nowMs, feed)
+
+    @Test
+    fun `anime episodes keep their own number without a season, films and specials are dropped`() {
+        val entries = parse(ANIME_EXCERPT_JSON, feed = SimklCalendarFeed.ANIME)
+
+        assertEquals(listOf("Case Closed", "Late Show Season 2"), entries.map { it.showTitle })
+        val timed = entries[0]
+        assertTrue(timed.isAnime)
+        assertNull(timed.season)
+        assertEquals(1224, timed.episode)
+        assertEquals("tt0131179", timed.imdbId)
+        assertEquals(Instant.parse("2026-12-05T09:00:00Z").toEpochMilli(), timed.airInstantEpochMs)
+        assertFalse(timed.isYearSeason)
+        // has_time false is midnight in Tokyo, so 15:00Z is the next day there.
+        val dayOnly = entries[1]
+        assertFalse(dayOnly.hasAirTime)
+        assertEquals("2026-12-07", dayOnly.airDateIso)
+
+        // The TV feed still needs a season.
+        assertTrue(parse(ANIME_EXCERPT_JSON, feed = SimklCalendarFeed.TV).isEmpty())
+    }
 
     @Test
     fun `parses live excerpt and drops tvdb-only shows`() {
@@ -52,7 +77,7 @@ class SimklCalendarParserTest {
         assertEquals(Instant.parse("2026-12-04T05:00:00Z").toEpochMilli(), timed.airInstantEpochMs)
         assertEquals("2026-12-04", timed.airDateIso)
         assertFalse(timed.isYearSeason)
-        assertFalse(isYearSeason(timed.season))
+        assertFalse(isYearSeason(timed.season!!))
 
         val midnight = entries[1]
         assertEquals(1361012L, midnight.simklId)
@@ -77,7 +102,7 @@ class SimklCalendarParserTest {
         assertEquals(Instant.parse("2026-12-12T05:00:00Z").toEpochMilli(), yearSeason.airInstantEpochMs)
         assertEquals("2026-12-12", yearSeason.airDateIso)
         assertTrue(yearSeason.isYearSeason)
-        assertTrue(isYearSeason(yearSeason.season))
+        assertTrue(isYearSeason(yearSeason.season!!))
     }
 
     @Test
@@ -124,6 +149,22 @@ class SimklCalendarParserTest {
             assertEquals(zone, LocalDate.of(2026, 12, 13) to times[1], byTitle["The Simpsons"])
             assertEquals(zone, LocalDate.of(2026, 12, 13) to null, byTitle["Date Only"])
         }
+    }
+
+    @Test
+    fun `a has_time false entry is its New York day with no time, a true or missing flag keeps the instant`() {
+        fun entry(hasTime: String) = parse(
+            """{"calendar":[{"simkl_id":1,"date":"2026-12-25T05:00:00Z",$hasTime"episode":{"season":1,"episode":1}}],
+            "metadata":{"1":{"title":"Harry Potter","ids":{"imdb":"tt1"}}}}""",
+            nowMs = Instant.parse("2026-12-22T12:00:00Z").toEpochMilli()
+        ).single()
+
+        val dayOnly = entry("\"has_time\":false,")
+        assertFalse(dayOnly.hasAirTime)
+        assertNull(dayOnly.airInstantEpochMs)
+        assertEquals("2026-12-25", dayOnly.airDateIso)
+        assertTrue(entry("\"has_time\":true,").hasAirTime)
+        assertTrue(entry("").hasAirTime)
     }
 
     @Test
@@ -239,6 +280,17 @@ class SimklCalendarParserTest {
     }
 
     companion object {
+        /** Shaped like the live 2026-12-22 anime feed: two episodes, a special (season 0) and a film. */
+        const val ANIME_EXCERPT_JSON = """{"calendar":[
+            {"simkl_id":1,"date":"2026-12-05T09:00:00Z","has_time":true,"episode":{"episode":1224,"title":"The Lost Island"}},
+            {"simkl_id":2,"date":"2026-12-06T15:00:00Z","has_time":false,"episode":{"episode":5,"title":"Episode 5"}},
+            {"simkl_id":2,"date":"2026-12-06T09:00:00Z","has_time":true,"episode":{"season":0,"episode":5,"title":"Special"}},
+            {"simkl_id":3,"date":"2026-12-06T09:00:00Z","has_time":true,"episode":{"episode":1,"title":"Complete Movie"}}],
+            "metadata":{
+            "1":{"title":"Case Closed","anime_type":"tv","ids":{"imdb":"tt0131179","tmdb":"30983"}},
+            "2":{"title":"Late Show Season 2","anime_type":"ona","ids":{"tmdb":"555"}},
+            "3":{"title":"A Film","anime_type":"movie","ids":{"imdb":"tt0000003"}}}}"""
+
         internal val LIVE_EXCERPT_JSON = """
             {"calendar":[
              {"simkl_id":2465711,"date":"2026-12-04T05:00:00Z","finale_type":null,"episode":{"season":1,"episode":5,"title":"One for the Money, Two for the Show","runtime":54,"url":"https://simkl.com/tv/2465711/12-12-12/season-1/episode-5/"}},

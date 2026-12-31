@@ -355,4 +355,65 @@ class ChannelRepositoryTest {
         r.publishLatest()
         assertSame(r.latest(), r.channels.value)
     }
+
+    // Spec 220 D11: keys saved by 1.4.0 or older could hold a stream address.
+
+    private val oldUrl = "http://tv.example.net/live/user/pass/101.ts"
+    private val newKey = ChannelIdentity.m3uKey("a", null, oldUrl)
+
+    private fun seedOldKeys(): Channel {
+        val listed = Channel(key = newKey, sourceId = "a", name = "N", streams = listOf(LiveStream(oldUrl)))
+        val old = listed.copy(key = "a#url:$oldUrl")
+        JsonFile(File(tmp.root, "channels.json"), ChannelCache.serializer()).write(ChannelCache(channels = listOf(old, ch("a", "x"))))
+        File(tmp.root, "epg-overrides.json").writeText("""{"a#url:$oldUrl":{"ref":{"epgSourceId":"g","epgChannelId":"c"}}}""")
+        File(tmp.root, "learned-provider-ids.json").writeText("""{"a#url:$oldUrl":["sam-in4000600q"]}""")
+        return listed
+    }
+
+    @Test
+    fun `old keys convert on load without a write, and a refresh loses no channel, guide or learned id`() = runTest {
+        val listed = seedOldKeys()
+        val files = listOf("channels.json", "epg-overrides.json", "learned-provider-ids.json").map { File(tmp.root, it) }
+        val before = files.map { it.readText() }
+        // A full disk: a load that wrote would throw here.
+        val blocker = File(tmp.root, "channels.json.tmp").apply { mkdirs() }
+        val r = repo()
+        r.load()
+        assertEquals(before, files.map { it.readText() })
+        assertEquals(listOf(newKey, "a#id:x"), r.channels.value.map { it.key })
+        assertEquals(EpgRef("g", "c"), r.overrides.value.getValue(newKey).ref)
+        assertEquals(listOf("sam-in4000600q"), r.channels.value.first().learnedProviderIds)
+
+        // The refresh lists what the cache holds: written all the same, once, for the keys.
+        assertTrue(runCatching { r.replaceSource("a", listOf(listed, ch("a", "x"))) }.isFailure)
+        blocker.delete()
+        r.replaceSource("a", listOf(listed, ch("a", "x")))
+        assertEquals(listOf(newKey, "a#id:x"), r.channels.value.map { it.key })
+        assertTrue(r.channels.value.none { it.lost })
+        assertFalse("#url:" in files[0].readText())
+        files[0].delete()
+        r.replaceSource("a", listOf(listed, ch("a", "x")))
+        assertFalse(files[0].exists()) // nothing left to convert: an unchanged refresh writes nothing again
+
+        r.setOverride("a#id:x", EpgOverride(null))
+        r.learnProviderIds("a#id:x", listOf("sam-in4000600r"))
+        assertFalse("://" in files[1].readText() + files[2].readText())
+
+        // The next start reads the new form and finds everything again.
+        val second = repo()
+        second.load()
+        assertEquals(EpgRef("g", "c"), second.overrides.value.getValue(newKey).ref)
+        second.replaceSource("a", listOf(listed, ch("a", "x")))
+        assertEquals(listOf("sam-in4000600q"), second.channels.value.single { it.key == newKey }.learnedProviderIds)
+    }
+
+    @Test
+    fun `a cache holding a channel under both keys keeps one`() = runTest {
+        val listed = Channel(key = newKey, sourceId = "a", name = "N", streams = listOf(LiveStream(oldUrl)))
+        JsonFile(File(tmp.root, "channels.json"), ChannelCache.serializer())
+            .write(ChannelCache(channels = listOf(listed.copy(key = "a#url:$oldUrl"), listed)))
+        val r = repo()
+        r.load()
+        assertEquals(listOf(newKey), r.channels.value.map { it.key })
+    }
 }

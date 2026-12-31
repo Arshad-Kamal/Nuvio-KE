@@ -237,7 +237,8 @@ class AddonRepositoryImpl(
     }
 
     // T5 (ysosrs 7bb4e446f): force a manifest re-fetch of every installed, ENABLED
-    // addon, bypassing the in-memory cache — heals addons that dropped out because
+    // addon, bypassing the in-memory cache and (Spec 219 L15-02) the HTTP disk cache, which would
+    // answer inside the manifest's max-age without asking the addon — heals addons that dropped out because
     // their manifest fetch failed. Called from the addon manager's sync-now action.
     // T5 review (divergence from upstream): the attempt time is stamped at START,
     // under the same lock as the background sweep — upstream stamps at completion,
@@ -259,7 +260,7 @@ class AddonRepositoryImpl(
                 val canonical = canonicalizeUrl(url)
                 if (enabledByUrl[canonical] == false) return@mapNotNull null
                 async {
-                    withTimeoutOrNull(ADDON_REQUEST_TIMEOUT_MS) { fetchAddon(url) }
+                    withTimeoutOrNull(ADDON_REQUEST_TIMEOUT_MS) { fetchManifest(url, AddonApi.ASK_ADDON) }
                 }
             }.awaitAll()
         }
@@ -403,12 +404,15 @@ class AddonRepositoryImpl(
 
     override fun getInstalledAddons(): Flow<List<Addon>> = installedAddonsFlow
 
-    override suspend fun fetchAddon(baseUrl: String): NetworkResult<Addon> {
+    override suspend fun fetchAddon(baseUrl: String): NetworkResult<Addon> = fetchManifest(baseUrl, cacheControl = null)
+
+    /** Fetches and caches a manifest; a failed fetch leaves the cached one as it is. */
+    private suspend fun fetchManifest(baseUrl: String, cacheControl: String?): NetworkResult<Addon> {
         val cleanBaseUrl = canonicalizeUrl(baseUrl)
         val (basePath, baseQuery) = splitAddonBaseUrl(cleanBaseUrl)
         val manifestUrl = "$basePath/manifest.json$baseQuery"
 
-        return when (val result = safeApiCall(context) { api.getManifest(manifestUrl) }) {
+        return when (val result = safeApiCall(context) { api.getManifest(manifestUrl, cacheControl) }) {
             is NetworkResult.Success -> {
                 val addon = result.data.toDomain(cleanBaseUrl)
                 if (putCachedManifestIfChanged(cleanBaseUrl, addon)) {

@@ -58,6 +58,20 @@ class LiveRowsTest {
     }
 
     @Test
+    fun `a lazy list's keys come without deriving a row (Spec 220 L13-07)`() {
+        val guides = object : AbstractMap<String, EpgSnapshot>() {
+            override val entries = emptyMap<String, EpgSnapshot>().entries
+            override fun get(key: String): EpgSnapshot? = error("a key derived its row")
+        }
+        val channels = (0 until 300).map { ch("k$it") }
+        val rows: List<LiveRow> = LiveTvModel.rows(channels, emptyMap(), channels.associate { it.key to EpgRef("g", "g1") }, guides, now)
+        assertEquals(channels.map { it.key }, rows.indices.map(rows::keyAt))
+
+        val plain = LiveTvModel.rows(channels, emptyMap(), emptyMap(), emptyMap(), now).toList()
+        assertEquals("k7", plain.keyAt(7))
+    }
+
+    @Test
     fun `rows over the same base update now and progress on the minute while sharing shown names`() {
         val minute = 60_000L
         val snapshot = EpgSnapshot(
@@ -210,12 +224,18 @@ class LiveRowsTest {
 
     @Test
     fun `country names are memoised by code`() {
-        val india = LiveTvModel.countryName("in")
-        assertEquals("India", india)
-        assertSame(india, LiveTvModel.countryName("in"))
+        val saved = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+        try {
+            val india = LiveTvModel.countryName("in")
+            assertEquals("India", india)
+            assertSame(india, LiveTvModel.countryName("in"))
 
-        val unknown = LiveTvModel.countryName("qq1")
-        assertEquals("QQ1", unknown)
-        assertSame(unknown, LiveTvModel.countryName("qq1"))
+            val unknown = LiveTvModel.countryName("qq1")
+            assertEquals("QQ1", unknown)
+            assertSame(unknown, LiveTvModel.countryName("qq1"))
+        } finally {
+            java.util.Locale.setDefault(saved)
+        }
     }
 }

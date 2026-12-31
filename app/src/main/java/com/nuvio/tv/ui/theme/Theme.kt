@@ -56,6 +56,8 @@ fun NuvioTheme(
     amoledMode: Boolean = false,
     amoledSurfacesMode: Boolean = false,
     uiScalePercent: Int = 100,
+    /** Urdu: Arabic script draws in the bundled Nastaliq behind [appFont] (Spec 192 D14; [drawsNastaliq]). */
+    nastaliq: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val palette = ThemeColors.getColorPalette(appTheme)
@@ -69,9 +71,9 @@ fun NuvioTheme(
             amoledSurfacesMode = amoledSurfacesMode
         )
     }
-    // Remembered like the two above (Spec 181 P111): the typography, 58 text styles and both
+    // Remembered like the two above (Spec 181 P111): the typography, 68 text styles and both
     // schemes were rebuilt on every re-run of this function.
-    val typography = remember(appFont) { buildNuvioTypography(getFontFamily(appFont)) }
+    val typography = remember(appFont, nastaliq) { buildNuvioTypography(getFontFamily(appFont, nastaliq)) }
     val textStyles = remember(typography) { buildNuvioTextStyles(typography) }
 
     val materialColorScheme = remember(colorScheme) {

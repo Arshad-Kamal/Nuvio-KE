@@ -39,6 +39,9 @@ internal class DetailFilterGate private constructor(
     private val broken: Boolean,
     private val profileName: String?
 ) {
+    /** Whether [judge] can block a title for what it is. Previewing, a hit opens. */
+    val mayHide: Boolean get() = broken || (active?.filter != null && !active.preview)
+
     /**
      * The block for [meta], or null when Detail may open it. Tags not cached are fetched first in
      * line (NOW), forgetting a failed fetch's backoff (every open is a person asking, Retry included),

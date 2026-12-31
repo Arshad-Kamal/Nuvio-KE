@@ -147,7 +147,7 @@ class PreferredSourceTest {
         mode = mode,
         regexPattern = "",
         source = source,
-        installedAddonNames = setOf("Torrentio"),
+        installedAddonNames = setOf("Torrentio", "Comet"),
         selectedAddons = selectedAddons,
         preferredBingeGroup = bingeGroup,
         failures = failures,

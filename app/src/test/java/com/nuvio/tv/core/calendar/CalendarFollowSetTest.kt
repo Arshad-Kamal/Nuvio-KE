@@ -114,10 +114,11 @@ class CalendarFollowSetTest {
     }
 
     @Test
-    fun `excludes movies and accepts series or tv case-insensitively`() {
+    fun `excludes movies and accepts series, tv or anime case-insensitively`() {
         val library = listOf(
             librarySeries(id = "tt1000001", type = "SERIES", name = "Upper Series", listedAt = 300L),
             librarySeries(id = "tt1000002", type = "Tv", name = "Mixed TV", listedAt = 200L),
+            librarySeries(id = "tt1000005", type = "anime", name = "Anime", listedAt = 150L),
             librarySeries(id = "tt9000001", type = "movie", name = "A Movie", listedAt = 999L)
         )
         val progress = listOf(
@@ -131,7 +132,7 @@ class CalendarFollowSetTest {
 
         val result = buildCalendarFollowSet(library, progress, watched)
         assertEquals(
-            listOf("tt1000001", "tt1000002", "tt1000003", "tt1000004"),
+            listOf("tt1000001", "tt1000002", "tt1000005", "tt1000003", "tt1000004"),
             result.map { it.contentId }
         )
     }

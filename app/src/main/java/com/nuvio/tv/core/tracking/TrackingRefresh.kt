@@ -17,7 +17,7 @@ enum class TrackingRefreshIntent {
 
     /**
      * Spec 166 D21/D24: an automatic run for a connected tracker not in use ([trackersInUse]'s rule): only the marks held
-     * while its day was spent are sent; nothing is pulled, and the run never settles (returns false). Sent only by
+     * while its day was spent (or Simkl's write lock was on) are sent; nothing is pulled, and the run never settles (returns false). Sent only by
      * [TrackingSyncScheduler].
      */
     HELD_MARKS

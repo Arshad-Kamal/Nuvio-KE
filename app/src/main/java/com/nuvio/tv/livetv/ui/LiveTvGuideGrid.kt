@@ -44,6 +44,9 @@ sealed interface GuideCell {
  */
 data class GuideFocus(val slotStartMs: Long?, val cursorMs: Long)
 
+/** What OK does in the grid ([LiveTvGuideGrid.okDoes]). */
+enum class GuideOk { WATCH, REMIND }
+
 /** A move's result: the strip's new start and the focus. */
 data class GuideMove(val stripStartMs: Long, val focus: GuideFocus)
 
@@ -170,17 +173,11 @@ object LiveTvGuideGrid {
         guides: Map<String, EpgSnapshot>,
         bounds: GuideBounds
     ): GuideRows {
-        // The channel's programmes as the grid reads them; null without a guide.
-        fun programmes(ch: Channel): List<EpgProgramme>? {
-            val ref = refs[ch.key] ?: return null
-            val guide = guides[ref.epgSourceId] ?: return null
-            return guide.programmesOf(ref.epgChannelId, GuideShift.forGuide(ch, guide, ref.epgChannelId))
-        }
         return GuideRows(
             bounds,
             layoutOf = { key ->
                 val ch = channels[key]
-                val laid = ch?.let(::programmes)?.let { layout(it, bounds) }
+                val laid = ch?.let { programmes(it, refs, guides) }?.let { layout(it, bounds) }
                 if (laid.isNullOrEmpty()) null else GuideRow(refs.getValue(key).epgSourceId, laid)
             },
             hasDataIn = { startMs, endMs ->
@@ -193,6 +190,13 @@ object LiveTvGuideGrid {
                 }
             }
         )
+    }
+
+    /** [ch]'s guide programmes, moved by its guide shift; null without a guide. */
+    fun programmes(ch: Channel, refs: Map<String, EpgRef>, guides: Map<String, EpgSnapshot>): List<EpgProgramme>? {
+        val ref = refs[ch.key] ?: return null
+        val guide = guides[ref.epgSourceId] ?: return null
+        return guide.programmesOf(ref.epgChannelId, GuideShift.forGuide(ch, guide, ref.epgChannelId))
     }
 
     /**
@@ -234,11 +238,11 @@ object LiveTvGuideGrid {
     }
 
     /**
-     * Left ([step] -1) or Right (+1) from [focus] (Q4): to the previous or next programme, the strip
-     * stepping by half hours so the new programme's start is in view, within [bounds]. With no programme
-     * that way the strip steps one half hour while the focused programme stays in view (the rest of a
-     * long one, the guide-end cell); on a row focus (no guide, or nothing in the strip) it just steps.
-     * Null at the edge (focus stays, the key is still consumed).
+     * Earlier ([step] -1) or later (+1) from [focus] (Q4; Left/Right, swapped in RTL, Spec 192 D13): to
+     * the previous or next programme, the strip stepping by half hours so the new programme's start is in
+     * view, within [bounds]. With no programme that way the strip steps one half hour while the focused
+     * programme stays in view (the rest of a long one, the guide-end cell); on a row focus (no guide, or
+     * nothing in the strip) it just steps. Null at the edge (focus stays, the key is still consumed).
      */
     fun horizontal(row: List<GuideSlot>, focus: GuideFocus, stripStartMs: Long, step: Int, bounds: GuideBounds): GuideMove? {
         require(step == 1 || step == -1) { "step is -1 or 1" }
@@ -289,8 +293,16 @@ object LiveTvGuideGrid {
 
     fun airing(slot: GuideSlot, nowMs: Long): Boolean = slot.startMs <= nowMs && nowMs < slot.endMs
 
-    /** OK watches (Q3) on the airing programme or a row focus ([slot] null); past and later programmes do nothing. */
-    fun okWatches(slot: GuideSlot?, nowMs: Long): Boolean = slot == null || airing(slot, nowMs)
+    /**
+     * What OK does on [slot] (null = a row focus): the airing programme or a row focus watches (Q3), one still to
+     * come sets or removes its reminder (Spec 225 D4), a past one does nothing (null). A slot pushed back by an
+     * overlap may be later than its programme's start: that one has started.
+     */
+    fun okDoes(slot: GuideSlot?, nowMs: Long): GuideOk? = when {
+        slot == null || airing(slot, nowMs) -> GuideOk.WATCH
+        slot.programme.startMs > nowMs -> GuideOk.REMIND
+        else -> null
+    }
 
     /** Whether [move] on [row] is where Back returns to (Q5): the strip at now and the row's airing programme. */
     fun atNow(row: List<GuideSlot>, move: GuideMove, nowMs: Long, bounds: GuideBounds): Boolean {

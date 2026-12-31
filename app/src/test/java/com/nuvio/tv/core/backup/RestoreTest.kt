@@ -1,10 +1,13 @@
 package com.nuvio.tv.core.backup
 
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.byteArrayPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.builtinsources.BuiltInSourceVault
 import com.nuvio.tv.core.builtinsources.FakeVaultCipher
@@ -14,8 +17,25 @@ import com.nuvio.tv.core.builtinsources.UsenetAccountStore
 import com.nuvio.tv.core.builtinsources.UsenetAccounts
 import com.nuvio.tv.core.builtinsources.UsenetBackupSeal
 import com.nuvio.tv.core.builtinsources.testVault
+import com.nuvio.tv.data.local.ArtworkPickStore
+import com.nuvio.tv.data.local.BuiltInSubtitleFont
+import com.nuvio.tv.data.local.SubtitleBoxCorners
+import com.nuvio.tv.data.local.TestPreferencesDataStore
+import com.nuvio.tv.data.local.playerSettingsOver
+import com.nuvio.tv.domain.artwork.ArtworkPick
+import com.nuvio.tv.domain.artwork.ArtworkType
+import com.nuvio.tv.domain.artwork.PosterImage
+import com.nuvio.tv.domain.artwork.madeInUse
+import com.nuvio.tv.livetv.data.ChannelIdentity
+import com.nuvio.tv.livetv.data.LiveReminder
+import com.nuvio.tv.livetv.data.LiveReminders
+import com.nuvio.tv.livetv.data.LiveTvUserStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -164,6 +184,11 @@ class RestoreTest {
     @Test
     fun `signed out, matched profiles get their stores, the TV keeps its excluded keys and untouched stores`() {
         seedTv()
+        dataStore(
+            "datastore/theme_settings.preferences_pb",
+            // An unsent list is excluded but not kept: it would describe the rows just replaced.
+            preferencesOf(stringPreferencesKey("accent") to "old", stringPreferencesKey("watched_items_unsent") to "x")
+        )
         val staged = stage()
         assertTrue("$staged", staged is RestoreStageResult.Staged)
         assertTrue(dirs.marker.isFile)
@@ -627,6 +652,339 @@ class RestoreTest {
     }
 
     @Test
+    fun `the unsent lists and their watermarks come from neither side`() {
+        val dropped = BackupCatalog.droppedOnRestore
+        assertTrue(BackupCatalog.excludedKeys.containsAll(dropped))
+        assertEquals(
+            setOf(
+                "last_successful_push_ms", "watch_progress_unsent", "watch_progress_pending_deletes",
+                "last_successful_watched_push_ms", "watched_items_unsent", "watched_items_pending_deletes",
+                "library_pending_deletes"
+            ),
+            dropped
+        )
+        val both = preferencesOf(*dropped.map { stringPreferencesKey(it) to "x" }.toTypedArray())
+        assertTrue(withKeptKeys(both, both, BackupCatalog.excludedKeys, dropped).asMap().isEmpty())
+    }
+
+    @Test
+    fun `a title removed on this TV comes back with a restore`() {
+        seedTv()
+        dataStore(
+            "datastore/library_preferences.preferences_pb",
+            preferencesOf(
+                stringPreferencesKey("library_items") to "[a]", stringSetPreferencesKey("library_pending_deletes") to setOf("b"),
+                intPreferencesKey("library_mutation_revision") to 7,
+            ),
+        )
+        stage()
+        applier().applyIfStaged()
+        // library_pending_deletes would hide the restored title on every read (LibrarySyncReducer.sanitize).
+        assertEquals(mapOf("library_items" to "[b]", "library_mutation_revision" to 7), values("datastore/library_preferences.preferences_pb"))
+    }
+
+    // --- Spec 201 L14-02: the tracker files of a replaced sign-in --------------------------------------
+
+    private fun trackerFile(path: String) = File(filesDir, path)
+
+    private val replacedTrackerFiles = listOf(
+        "simkl_sync/snapshot_1.json", "simkl_sync/snapshot_1.json.tmp", "simkl_sync/pending_1.json", "mdblist_sync/snapshot_1.json",
+    )
+
+    private val otherTrackerFiles = listOf(
+        "simkl_sync/snapshot_3.json", "simkl_sync/pending_3.json", "mdblist_sync/snapshot_3.json",
+        "mdblist_sync/tvdb_maps.json", "mdblist_sync/ratings.json", "wetrakr_sync/snapshot_1.json", "wetrakr_sync/pending_1.json",
+    )
+
+    private fun seedTrackers() {
+        for (path in replacedTrackerFiles + otherTrackerFiles) trackerFile(path).apply { parentFile!!.mkdirs() }.writeText("{}")
+        dataStore("datastore/tracking_accounts.preferences_pb", preferencesOf(stringPreferencesKey("simkl") to "tv"))
+    }
+
+    @Test
+    fun `restored sign-ins drop that profile's Simkl and MDBList files and nothing else`() {
+        seedTv()
+        seedTrackers()
+        stage(backup(sealed = true), all.copy(secrets = true, pin = pin))
+        applier().applyIfStaged()
+        assertEquals(mapOf("trakt" to "{token}"), values("datastore/tracking_accounts.preferences_pb"))
+        for (path in replacedTrackerFiles) assertFalse(path, trackerFile(path).exists())
+        for (path in otherTrackerFiles) assertTrue(path, trackerFile(path).exists())
+    }
+
+    @Test
+    fun `a restore without the passwords and keys keeps every tracker file`() {
+        seedTv()
+        seedTrackers()
+        stage()
+        applier().applyIfStaged()
+        for (path in replacedTrackerFiles + otherTrackerFiles) assertTrue(path, trackerFile(path).exists())
+    }
+
+    private val scout = "datastore/scout.preferences_pb"
+
+    private fun seedSentRatings() = dataStore(
+        scout, preferencesOf(stringPreferencesKey("picks") to "tv", stringPreferencesKey("simkl_sent") to "tv", stringPreferencesKey("wetrakr_sent") to "tv"),
+    )
+
+    private fun scoutBackup(sealed: Boolean): ByteArray {
+        val h = header(sealed)
+        val prefs = BackupEntry.Prefs("scout", 1, mapOf("picks" to str("backup")))
+        val box = if (sealed) BackupCodec.sealSecrets(h, secrets, pin, iterations = 1_000) else null
+        return ByteArrayOutputStream().also { BackupCodec.write(it, h, BackupBody(listOf(prefs), box)) }.toByteArray()
+    }
+
+    @Test
+    fun `the record of sent ratings stays with the TV's sign-ins, and goes with a replaced Simkl one`() {
+        seedTv()
+        seedSentRatings()
+        stage(scoutBackup(sealed = false))
+        applier().applyIfStaged()
+        assertEquals(mapOf("picks" to "backup", "simkl_sent" to "tv", "wetrakr_sent" to "tv"), values(scout))
+
+        stage(scoutBackup(sealed = true), all.copy(secrets = true, pin = pin))
+        applier().applyIfStaged()
+        assertEquals(mapOf("picks" to "backup", "wetrakr_sent" to "tv"), values(scout))
+
+        // An older backup may still carry them: they never replace the TV's.
+        val older = preferencesOf(stringPreferencesKey("simkl_sent") to "backup", stringPreferencesKey("wetrakr_sent") to "backup")
+        assertTrue(withKeptKeys(older, null, BackupCatalog.excludedKeys, BackupCatalog.droppedOnRestore).asMap().isEmpty())
+    }
+
+    @Test
+    fun `a replaced sign-in drops the Simkl record when the backup has no scout entry too`() {
+        seedTv()
+        seedSentRatings()
+        File(filesDir, "$scout.bak").writeText("old shadow")
+        stage(backup(sealed = true), all.copy(secrets = true, pin = pin))
+        applier().applyIfStaged()
+        assertEquals(mapOf("picks" to "tv", "wetrakr_sent" to "tv"), values(scout))
+        assertFalse(File(filesDir, "$scout.bak").exists())
+    }
+
+    @Test
+    fun `a snapshot that cannot be deleted stops the restore with the TV's own sign-in in place`() {
+        seedTv()
+        seedTrackers()
+        // A folder with a file in it: File.delete() refuses it.
+        trackerFile("simkl_sync/snapshot_1.json").delete()
+        trackerFile("simkl_sync/snapshot_1.json/x").apply { parentFile!!.mkdirs() }.writeText("x")
+        stage(backup(sealed = true), all.copy(secrets = true, pin = pin))
+        applier().applyIfStaged()
+        assertEquals(mapOf("simkl" to "tv"), values("datastore/tracking_accounts.preferences_pb"))
+        assertEquals(RestoreNotice.StoppedPartWay, notice())
+    }
+
+    // --- Spec 201 L14-03 -------------------------------------------------------------------------------
+
+    @Test
+    fun `a damaged profile list is matched from its shadow copy`() {
+        seedTv()
+        stage()
+        val list = File(filesDir, "datastore/profile_settings.preferences_pb")
+        list.copyTo(File(list.path + ".bak"))
+        list.writeText("not a proto")
+        applier().applyIfStaged()
+        assertEquals(mapOf("accent" to "teal"), values("datastore/theme_settings_p3.preferences_pb"))
+        assertEquals(RestoreNotice.Done(listOf("Sara"), 0), notice())
+    }
+
+    // --- Spec 201 L14-04: the subtitle font ------------------------------------------------------------
+
+    private fun font(id: Any?, name: String? = null): Preferences = mutablePreferencesOf().apply {
+        when (id) {
+            is String -> this[stringPreferencesKey("subtitle_font_id")] = id
+            is Int -> this[intPreferencesKey("subtitle_font_id")] = id
+        }
+        if (name != null) this[stringPreferencesKey("subtitle_font_name")] = name
+    }
+
+    private fun mergedFont(incoming: Preferences, current: Preferences?): Map<String, Any> =
+        withKeptKeys(incoming, current, BackupCatalog.excludedKeys, BackupCatalog.droppedOnRestore).asMap().mapKeys { it.key.name }
+
+    @Test
+    fun `a font every TV has is restored, a phone-sent one on either side leaves the TV's choice`() {
+        val inter = BuiltInSubtitleFont.INTER.id
+        val dmSans = BuiltInSubtitleFont.DM_SANS.id
+        val phone = font("font-1-abc", "Papyrus")
+        val phoneKept = mapOf("subtitle_font_id" to "font-1-abc", "subtitle_font_name" to "Papyrus")
+
+        assertEquals(mapOf("subtitle_font_id" to inter), mergedFont(font(inter, "Crafted"), null))
+        assertEquals(mapOf("subtitle_font_id" to inter), mergedFont(font(inter), font(dmSans, "DM Sans 9pt")))
+        // Default, written as a blank id.
+        assertEquals(mapOf("subtitle_font_id" to ""), mergedFont(font(""), font(inter, "Inter")))
+
+        assertEquals(phoneKept, mergedFont(font(inter), phone))
+        assertEquals(mapOf("subtitle_font_id" to inter), mergedFont(phone, font(inter)))
+        // An older backup has no key; a crafted one may hold another type.
+        assertEquals(mapOf("subtitle_font_id" to inter), mergedFont(font(null), font(inter)))
+        assertEquals(mapOf("subtitle_font_id" to inter), mergedFont(font(7), font(inter)))
+        assertEquals(emptyMap<String, Any>(), mergedFont(phone, null))
+    }
+
+    @Test
+    fun `restoring the safety copy brings Default back, for a profile with no player settings file too`() {
+        seedTv()
+        val path = "datastore/player_settings_p3.preferences_pb"
+        val withFont = BackupBody(listOf(BackupEntry.Prefs("player_settings", 2, mapOf("subtitle_font_id" to str(BuiltInSubtitleFont.INTER.id)))))
+        val bytes = ByteArrayOutputStream().also { BackupCodec.write(it, header(), withFont) }.toByteArray()
+        val copy = (stage(bytes) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertEquals(mapOf("subtitle_font_id" to BuiltInSubtitleFont.INTER.id), values(path))
+
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(mapOf("subtitle_font_id" to ""), values(path))
+    }
+
+    /** Spec 213 (REL-DATA-1): exported in the safety copy and restored; a backup from before the key reads as Sharp. */
+    @Test
+    fun `subtitle corners come back from a backup, an older backup without them gives Sharp`() {
+        seedTv()
+        val path = "datastore/player_settings_p3.preferences_pb"
+        val kids = TestPreferencesDataStore()
+        runBlocking { playerSettingsOver(kids).setSubtitleBoxCorners(SubtitleBoxCorners.ROUND) }
+        dataStore(path, kids.value)
+        fun corners() = runBlocking {
+            playerSettingsOver(TestPreferencesDataStore(PrefsFiles.read(File(filesDir, path))!!)).playerSettings.first().subtitleStyle.boxCorners
+        }
+
+        val old = BackupBody(listOf(BackupEntry.Prefs("player_settings", 2, mapOf("subtitle_preferred_language" to str("fr")))))
+        val copy = (stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), old) }.toByteArray()) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertEquals(SubtitleBoxCorners.SHARP, corners())
+
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(SubtitleBoxCorners.ROUND, corners())
+    }
+
+    /** Spec 222 S2 (REL-DATA-1): exported in the safety copy and restored; a backup from before the key reads as on. */
+    @Test
+    fun `the switch for subtitles after a rewind comes back from a backup, an older backup without it gives on`() {
+        seedTv()
+        val path = "datastore/player_settings_p3.preferences_pb"
+        val kids = TestPreferencesDataStore()
+        runBlocking { playerSettingsOver(kids).setSubtitlesAfterRewind(false) }
+        dataStore(path, kids.value)
+        fun on() = runBlocking {
+            playerSettingsOver(TestPreferencesDataStore(PrefsFiles.read(File(filesDir, path))!!)).playerSettings.first().subtitlesAfterRewind
+        }
+
+        val old = BackupBody(listOf(BackupEntry.Prefs("player_settings", 2, mapOf("subtitle_preferred_language" to str("fr")))))
+        val copy = (stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), old) }.toByteArray()) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertTrue(on())
+
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(false, on())
+    }
+
+    /** Spec 222 S4 (REL-DATA-1): exported in the safety copy and restored; a backup from before the key gives none. */
+    @Test
+    fun `a profile's language comes back from a backup, an older backup gives none`() {
+        seedTv()
+        val path = "datastore/theme_settings_p3.preferences_pb"
+        val mine = mapOf("selected_font" to "INTER", "profile_language_tag" to "ur")
+        dataStore(path, preferencesOf(*mine.map { (key, value) -> stringPreferencesKey(key) to value }.toTypedArray()))
+
+        val older = mapOf("selected_font" to "INTER")
+        val old = BackupBody(listOf(BackupEntry.Prefs("theme_settings", 2, older.mapValues { str(it.value) })))
+        val copy = (stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), old) }.toByteArray()) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertEquals(older, values(path))
+
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(mine, values(path))
+    }
+
+    /** Spec 222 S5 (REL-DATA-1): exported in the safety copy and restored; a backup from before the keys gives no second one. */
+    @Test
+    fun `a title's second subtitle comes back from a backup, an older backup gives none`() {
+        seedTv()
+        val path = "datastore/track_preference_p3.preferences_pb"
+        val mine = mapOf("sub_type|tt1" to "INTERNAL", "sub2_lang|tt1" to "ur", "sub2_addon_id|tt1" to "x", "sub2_addon_name|tt1" to "Subs", "ts|tt1" to "5")
+        dataStore(path, preferencesOf(*mine.map { (key, value) -> stringPreferencesKey(key) to value }.toTypedArray()))
+
+        val older = mapOf("sub_type|tt1" to "INTERNAL", "ts|tt1" to "4")
+        val old = BackupBody(listOf(BackupEntry.Prefs("track_preference", 2, older.mapValues { str(it.value) })))
+        val copy = (stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), old) }.toByteArray()) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertEquals(older, values(path))
+
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(mine, values(path))
+    }
+
+    /** Spec 222 S3 (REL-DATA-1): the choice travels without a path or a name; the file itself stays on its TV. */
+    @Test
+    fun `a title's phone subtitle choice comes back from a backup`() {
+        seedTv()
+        val path = "datastore/track_preference_p3.preferences_pb"
+        val choice = mapOf("sub_type|tt1" to "PHONE", "ts|tt1" to "4")
+        val body = BackupBody(listOf(BackupEntry.Prefs("track_preference", 2, choice.mapValues { str(it.value) })))
+        assertTrue(stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), body) }.toByteArray()) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(choice, values(path))
+    }
+
+    @Test
+    fun `an older backup's old-form subtitle languages read right after the restart, in every profile`() = runBlocking {
+        seedTv()
+        // No migration_* flags, "forced" kept as a language (before the forced-subtitles switch existed).
+        val old = BackupBody(
+            listOf(
+                BackupEntry.Prefs(
+                    "player_settings", 1,
+                    mapOf(
+                        "subtitle_preferred_language" to str("forced"), "subtitle_secondary_language" to str("POB"),
+                        "preferred_audio_language" to str("por"), "secondary_preferred_audio_language" to str("forced")
+                    )
+                ),
+                BackupEntry.Prefs(
+                    "player_settings", 2,
+                    mapOf("subtitle_preferred_language" to str("fr"), "subtitle_secondary_language" to str("forc"))
+                )
+            )
+        )
+        val staged = stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), old) }.toByteArray())
+        assertTrue("$staged", staged is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+
+        // The restart: the stores open on the restored files. Backup "Kids" (2) is the TV's "kids" (3).
+        val stores = listOf(1, 3).associateWith { id ->
+            TestPreferencesDataStore(PrefsFiles.read(File(filesDir, profileDataStorePath("player_settings", id)))!!)
+        }
+        val active = MutableStateFlow(1)
+        val settings = playerSettingsOver(stores.getValue(1), activeProfileId = active) { stores.getValue(it) }
+        val first = settings.playerSettings.first()
+        assertEquals("pt-br", first.subtitleStyle.preferredLanguage)
+        assertNull(first.subtitleStyle.secondaryPreferredLanguage)
+        assertTrue(first.subtitleStyle.useForcedSubtitles)
+        assertEquals("pt", first.preferredAudioLanguage)
+        assertNull(first.secondaryPreferredAudioLanguage)
+
+        active.value = 3
+        val kids = settings.playerSettings.first().subtitleStyle
+        assertEquals("fr", kids.preferredLanguage)
+        assertNull(kids.secondaryPreferredLanguage)
+        assertTrue(kids.useForcedSubtitles)
+        // The files themselves are cleaned too, each when its profile becomes the active one.
+        val forced = booleanPreferencesKey("subtitle_use_forced_subtitles")
+        withTimeout(10_000) { while (stores.values.any { it.value[forced] != true }) delay(5) }
+        assertEquals("pt-br", stores.getValue(1).value[stringPreferencesKey("subtitle_preferred_language")])
+        assertNull(stores.getValue(3).value[stringPreferencesKey("subtitle_secondary_language")])
+    }
+
+    @Test
     fun `secrets opened from a read share its memory budget`() {
         val h = header(sealed = true)
         val box = BackupCodec.sealSecrets(h, secrets, pin, iterations = 1_000)
@@ -764,6 +1122,181 @@ class RestoreTest {
         }
         assertEquals(0, cipher.keysMade)
         assertFalse(File(filesDir, BuiltInSourceVault.KEY_MARKER_NAME).exists())
+    }
+
+    @Test
+    fun `an old backup holding stream addresses restores, and a backup made before Live TV opens holds none`() {
+        // Spec 220 D11: 1.4.0 and older saved a channel without a tvg-id under its stream address.
+        val url = "http://tv.example.net/live/user/pass/101.ts"
+        val old = "s#url:$url"
+        val bytes = ByteArrayOutputStream().also {
+            val oldEntries = listOf(
+                BackupEntry.Prefs("live_tv", 1, mapOf("favorites" to str("""["$old"]"""), "recents" to str("""[{"key":"$old","atMs":5}]"""))),
+                BackupEntry.TextFile("livetv/hidden.json", """{"version":1,"keys":["$old"]}"""),
+                BackupEntry.TextFile("livetv/epg-overrides.json", """{"$old":{}}"""),
+                BackupEntry.TextFile("livetv/learned-provider-ids.json", """{"$old":["sam-in4000600q"]}"""),
+            )
+            BackupCodec.write(it, header(), BackupBody(oldEntries, null))
+        }.toByteArray()
+        assertTrue(stage(bytes, RestoreRequest(profiles = setOf(1), device = true, secrets = false)) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+
+        // The channel the playlist lists now is still the favorite.
+        val key = ChannelIdentity.m3uKey("s", null, url)
+        val restored = values("datastore/live_tv.preferences_pb")!!
+        assertEquals(listOf(key), LiveTvUserStore.decodeFavorites(restored["favorites"] as String))
+
+        val file = File(root, "again.nuviobackup")
+        assertTrue(runBlocking { exporter.export(file, pin = null) } is BackupExportResult.Written)
+        val again = (file.inputStream().use { BackupCodec.read(it, vc) } as BackupReadResult.Ok).body.entries
+        assertTrue(again.none { "tv.example.net" in it.toString() })
+        assertEquals(5, Regex(Regex.escape(key)).findAll(again.toString()).count())
+
+        // That backup restores to the same channels.
+        assertTrue(stage(file.readBytes(), RestoreRequest(profiles = setOf(1), device = true, secrets = false)) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        val twice = values("datastore/live_tv.preferences_pb")!!
+        assertEquals(listOf(key), LiveTvUserStore.decodeFavorites(twice["favorites"] as String))
+        assertEquals(listOf(key), LiveTvUserStore.decodeRecents(twice["recents"] as String).map { it.key })
+        assertTrue(key in File(filesDir, "livetv/hidden.json").readText())
+    }
+
+    @Test
+    fun `the viewer's Favorites order survives a backup and restore, and an older backup brings none`() {
+        // Spec 225 D2, REL-DATA-1.
+        fun favorites() = values("datastore/live_tv.preferences_pb")!!
+        dataStore(
+            "datastore/live_tv.preferences_pb",
+            preferencesOf(stringPreferencesKey("favorites") to """["s#id:c","s#id:a"]""", booleanPreferencesKey("favorites_ordered") to true),
+        )
+        val file = File(root, "order.nuviobackup")
+        assertTrue(runBlocking { exporter.export(file, pin = null) } is BackupExportResult.Written)
+        dataStore("datastore/live_tv.preferences_pb", preferencesOf(stringPreferencesKey("favorites") to """["s#id:z"]"""))
+        val request = RestoreRequest(profiles = setOf(1), device = false, secrets = false)
+        assertTrue(stage(file.readBytes(), request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals("""["s#id:c","s#id:a"]""", favorites()["favorites"])
+        assertEquals(true, favorites()["favorites_ordered"])
+
+        val older = BackupBody(listOf(BackupEntry.Prefs("live_tv", 1, mapOf("favorites" to str("""["s#id:a","s#id:b"]""")))), null)
+        val bytes = ByteArrayOutputStream().also { BackupCodec.write(it, header(), older) }.toByteArray()
+        assertTrue(stage(bytes, request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals("""["s#id:a","s#id:b"]""", favorites()["favorites"])
+        assertFalse("favorites_ordered" in favorites())
+    }
+
+    @Test
+    fun `a channel's picture shape survives a backup and restore, and an older backup leaves the TV's`() {
+        // Spec 225 D5, REL-DATA-1.
+        val aspect = File(filesDir, "livetv/aspect.json").apply { parentFile!!.mkdirs() }
+        val stored = """{"version":1,"modes":{"s#id:a":"FULL_SCREEN"}}"""
+        aspect.writeText(stored)
+        val file = File(root, "aspect.nuviobackup")
+        assertTrue(runBlocking { exporter.export(file, pin = null) } is BackupExportResult.Written)
+        aspect.writeText("""{"version":1,"modes":{"s#id:z":"STRETCH"}}""")
+        val request = RestoreRequest(profiles = emptySet(), device = true, secrets = false)
+        assertTrue(stage(file.readBytes(), request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(stored, aspect.readText())
+
+        val older = BackupBody(listOf(BackupEntry.TextFile("livetv/hidden.json", "{}")), null)
+        val bytes = ByteArrayOutputStream().also { BackupCodec.write(it, header(), older) }.toByteArray()
+        assertTrue(stage(bytes, request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertEquals(stored, aspect.readText())
+    }
+
+    @Test
+    fun `Live TV reminders survive a backup and restore without an address, and an older backup brings none`() {
+        // Spec 225 D4, REL-DATA-1.
+        fun stored() = values("datastore/live_tv.preferences_pb")!!
+        val url = "http://tv.example.net/live/user/pass/101.ts"
+        val raw = """[{"key":"s#url:$url","sourceId":"s","startMs":10,"stopMs":20,"title":"Toon Hour $url","name":"$url","categories":["kids","$url"]},""" +
+            """{"key":"s#id:a","sourceId":"s","startMs":30,"stopMs":40,"title":"Story Time","number":"6"}]"""
+        dataStore("datastore/live_tv.preferences_pb", preferencesOf(stringPreferencesKey("reminders") to raw))
+        val file = File(root, "reminders.nuviobackup")
+        assertTrue(runBlocking { exporter.export(file, pin = null) } is BackupExportResult.Written)
+        dataStore("datastore/live_tv.preferences_pb", preferencesOf(stringPreferencesKey("reminders") to "[]"))
+        val request = RestoreRequest(profiles = setOf(1), device = false, secrets = false)
+        assertTrue(stage(file.readBytes(), request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertFalse("tv.example.net" in stored().toString())
+        assertEquals(
+            listOf(
+                LiveReminder(ChannelIdentity.m3uKey("s", null, url), "s", 10, 20, categories = setOf("kids")),
+                LiveReminder("s#id:a", "s", 30, 40, title = "Story Time", number = "6"),
+            ),
+            LiveReminders.decodeOrNull(stored()["reminders"] as String)
+        )
+
+        val older = BackupBody(listOf(BackupEntry.Prefs("live_tv", 1, mapOf("favorites" to str("""["s#id:a"]""")))), null)
+        val bytes = ByteArrayOutputStream().also { BackupCodec.write(it, header(), older) }.toByteArray()
+        assertTrue(stage(bytes, request) is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertFalse("reminders" in stored())
+    }
+
+    @Test
+    fun `undoing a restore leaves the limits it brought, and a limit made since a backup outlives it`() {
+        // Spec 220 D12: the parent lifts a limit in the editor, never a backup file.
+        seedTv()
+        val cap = "datastore/profile_rating_cap_p3.preferences_pb"
+        val choice = "datastore/profile_live_channels_p3.preferences_pb"
+        val limited = """{"limited":true,"categories":["kids"],"channels":["s#id:toon"],"names":{"s#id:toon":"Toon Town"}}"""
+        val body = BackupBody(
+            listOf(
+                BackupEntry.Prefs("profile_rating_cap", 2, mapOf("cap" to str("teens"))),
+                BackupEntry.Prefs("profile_live_channels", 2, mapOf("choice" to str(limited))),
+                BackupEntry.Prefs("live_tv", 2, mapOf("live_channels_limited" to BackupValue.Bool(true))),
+            ),
+        )
+        val bytes = ByteArrayOutputStream().also { BackupCodec.write(it, header(), body) }.toByteArray()
+        val copy = (stage(bytes) as RestoreStageResult.Staged).copy
+        applier().applyIfStaged()
+        assertEquals(mapOf("cap" to "teens"), values(cap))
+        assertEquals(mapOf("choice" to limited), values(choice))
+
+        // The copy holds both stores as empty: this TV had no limit then.
+        val undo = runBlocking { stager.stage(RestoreSource.Copy(copy), RestoreRequest(profiles = setOf(1, 3), device = true, secrets = false)) }
+        assertTrue("$undo", undo is RestoreStageResult.Staged)
+        applier().applyIfStaged()
+        assertTrue(notice() is RestoreNotice.Done)
+        assertEquals(mapOf("cap" to "teens"), values(cap))
+        assertEquals(mapOf("choice" to limited), values(choice))
+        assertEquals(mapOf("live_channels_limited" to true), values("datastore/live_tv_p3.preferences_pb"))
+    }
+
+    @Test
+    fun `artwork picks come back signed in, stay when an older backup has none, and clear when a new one is empty`() =
+        restoresArtworkPicks(signedIn = true)
+
+    @Test
+    fun `artwork picks come back signed out, stay when an older backup has none, and clear when a new one is empty`() =
+        restoresArtworkPicks(signedIn = false)
+
+    private fun restoresArtworkPicks(signedIn: Boolean) {
+        // Spec 211 P6. Backup "Kids" (2) restores into the TV's "kids" (3).
+        val path = "datastore/artwork_picks_p3.preferences_pb"
+        val picked = """[{"keys":["tt3521164"],"poster":{"kind":"tmdb","path":"/9F7daAmibx8ZHTE17CdM5FAwiHE.png","language":"en","order":1},"posterMade":{"image":{"kind":"colour","colour":2},"zoom":100,"x":0,"y":0,"title":{"kind":"text"},"size":50,"titleX":500,"titleY":500,"shade":"off","inUse":true,"order":2}}]"""
+        fun restore(vararg entries: BackupEntry) {
+            stage(ByteArrayOutputStream().also { BackupCodec.write(it, header(), BackupBody(entries.toList())) }.toByteArray())
+            applier().applyIfStaged()
+            assertTrue(notice() is RestoreNotice.Done)
+        }
+        val look = BackupEntry.Prefs("profile_look", 2, mapOf("look" to str("x")))
+        seedTv()
+        if (signedIn) signIn()
+        restore(BackupEntry.Prefs("artwork_picks", 2, mapOf("titles" to str(picked))))
+        val restored = ArtworkPickStore.decode(preferencesOf(stringPreferencesKey("titles") to values(path)!!.getValue("titles") as String))
+        assertEquals(ArtworkPick.tmdb("/9F7daAmibx8ZHTE17CdM5FAwiHE.png", "en"), restored.single().picks[ArtworkType.POSTER]?.pick)
+        // Spec 212: a made poster travels with them.
+        assertEquals(PosterImage.colour(2), restored.madeInUse(ArtworkType.POSTER)?.poster?.image)
+
+        restore(look)
+        assertEquals(mapOf("titles" to picked), values(path))
+        restore(look, BackupEntry.Prefs("artwork_picks", 2, emptyMap()))
+        assertTrue(values(path).isNullOrEmpty())
     }
 
     @Test

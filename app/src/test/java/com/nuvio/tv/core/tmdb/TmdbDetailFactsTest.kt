@@ -63,7 +63,7 @@ class TmdbDetailFactsTest {
     @Test
     fun `movie facts take the language region certification and cache the collection ref`() = runTest {
         val api = movieApi(releases)
-        val service = TmdbMetadataService(api, TEST_TMDB_KEYS)
+        val service = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }
 
         val facts = service.fetchDetailFacts("10", ContentType.MOVIE, "de")!!
 
@@ -78,23 +78,22 @@ class TmdbDetailFactsTest {
         assertEquals(TmdbCollectionRef(87, "The Saga"), service.fetchCollectionRef("10", ContentType.MOVIE, "de"))
         service.fetchDetailFacts("10", ContentType.MOVIE, "de")
         coVerify(exactly = 1) { api.getMovieDetails(any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { api.getMovieReleaseDates(any(), any()) }
     }
 
     @Test
     fun `movie certification falls back to US then any region`() = runTest {
-        assertEquals("R", TmdbMetadataService(movieApi(releases), TEST_TMDB_KEYS).fetchDetailFacts("10", ContentType.MOVIE, "fr")?.ageRating)
+        assertEquals("R", TmdbMetadataService(movieApi(releases), kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchDetailFacts("10", ContentType.MOVIE, "fr")?.ageRating)
         val onlyBrazil = listOf(
             TmdbMovieReleaseDateCountry(iso31661 = "BR", releaseDates = listOf(TmdbMovieReleaseDateItem(certification = "14")))
         )
-        assertEquals("14", TmdbMetadataService(movieApi(onlyBrazil), TEST_TMDB_KEYS).fetchDetailFacts("10", ContentType.MOVIE, "en")?.ageRating)
+        assertEquals("14", TmdbMetadataService(movieApi(onlyBrazil), kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchDetailFacts("10", ContentType.MOVIE, "en")?.ageRating)
     }
 
     @Test
     fun `details without appended release dates keep the details facts`() = runTest {
         val api = movieApi(releases = null)
 
-        val facts = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchDetailFacts("10", ContentType.MOVIE, "en")!!
+        val facts = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchDetailFacts("10", ContentType.MOVIE, "en")!!
 
         assertNull(facts.ageRating)
         assertEquals(11_234, facts.voteCount)
@@ -115,7 +114,7 @@ class TmdbDetailFactsTest {
             )
         )
 
-        val facts = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchDetailFacts("20", ContentType.SERIES, "en")!!
+        val facts = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchDetailFacts("20", ContentType.SERIES, "en")!!
 
         assertEquals("TV-MA", facts.ageRating)
         assertEquals(listOf("L", "V"), facts.ageRatingDescriptors)

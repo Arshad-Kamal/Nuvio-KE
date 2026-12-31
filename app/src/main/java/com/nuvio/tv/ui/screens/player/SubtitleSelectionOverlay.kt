@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.Info
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.PlayerEvent
@@ -58,9 +60,11 @@ import com.nuvio.tv.core.player.OUTLINE_WIDTH_MIN
 import com.nuvio.tv.core.player.PlayerSubtitleUtils
 import com.nuvio.tv.core.player.TrackInfo
 import com.nuvio.tv.core.player.UserSubtitleTypefaces
+import com.nuvio.tv.core.player.SubtitleHoldNotice
 import com.nuvio.tv.core.player.addonSubtitleKey
 import com.nuvio.tv.data.local.BuiltInSubtitleFont
 import com.nuvio.tv.data.local.SUBTITLE_LANGUAGE_FORCED
+import com.nuvio.tv.data.local.SubtitleBoxCorners
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
 import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
@@ -114,7 +118,8 @@ private val OverlayOutlineColors = listOf(
 /**
  * Subtitles panel (approved sandbox `u6-player-panels-marquee` stages 6-7): the compact panel
  * bottom-end over clear video (Spec 25 Q1), eyebrow, the "Subtitle Style" / "Back to tracks"
- * action row, then the track rows (None first, the source at the row end) or the style view.
+ * action row, "Second subtitle" and "Send from your phone" (Spec 222 X3-11, X3-09), then the track rows (None first, then
+ * the phone's file, the source at the row end), the style view, the second subtitle's page or the page to scan.
  */
 @Composable
 internal fun SubtitleSelectionOverlay(
@@ -143,7 +148,18 @@ internal fun SubtitleSelectionOverlay(
     /** Spec 108: addonSubtitleKey AutoSync retimed (PlayerUiState.autoSyncedSubtitleKey); its selected row gets the chip. */
     autoSyncedSubtitleKey: String? = null,
     /** Spec 172 S3: the phone-sent fonts (Spec 132) the Font row steps through after the built-ins; null until read. */
-    userSubtitleFonts: List<UserSubtitleFont>? = null
+    userSubtitleFonts: List<UserSubtitleFont>? = null,
+    /** Spec 222 X3-11: the second subtitle, and which of [addonSubtitles] can be it beside the main one. */
+    secondSubtitle: Subtitle? = null,
+    canBeSecondSubtitle: (Subtitle) -> Boolean = { true },
+    /** Spec 222 X3-09: the file sent from a phone for this video, and the page to send one ([PhoneSubtitlePage]). */
+    phoneSubtitle: Subtitle? = null,
+    phoneSubtitleArrivals: Int = 0,
+    phonePageOpen: Boolean = false,
+    phonePageUrl: String? = null,
+    onPhonePage: (open: Boolean) -> Unit = {},
+    /** The player has listed the file's tracks: until then an empty list does not mean there are none. */
+    tracksListed: Boolean = true
 ) {
     val noneLabel = stringResource(R.string.subtitle_none)
     val unknownLabel = stringResource(R.string.subtitle_language_unknown)
@@ -156,13 +172,25 @@ internal fun SubtitleSelectionOverlay(
 
     // Session snapshots: the open panel works from the state at open time, like the
     // three-rail predecessor, so mid-session addon arrivals don't reshuffle focus.
-    val sessionInternalTracks = remember(visible) { internalTracks.map(TrackInfo::copy) }
+    // Taken again when the built-in tracks first arrive: the panel can open before the player has listed them. Only
+    // then: a rebuild empties the list for a moment under an open panel.
+    val internalTracksCame = remember(visible) { booleanArrayOf(false) }
+    if (internalTracks.isNotEmpty()) internalTracksCame[0] = true
+    val hasInternalTracks = internalTracksCame[0]
+    val sessionInternalTracks = remember(visible, hasInternalTracks) { internalTracks.map(TrackInfo::copy) }
     // Live keys (0.8.3): addon subtitles now arrive progressively (sidecar
     // pipeline), so the snapshot re-takes when the list grows; the selection id
     // and open-time scroll position stay frozen so focus does not reshuffle.
-    val sessionAddonSubtitles = remember(visible, addonSubtitles) { addonSubtitles.map(Subtitle::copy) }
+    // The selected one always has its row: a hold can bring back a subtitle this stream's list does not hold (Spec 222).
+    val sessionSelectedAddon = remember(visible) { selectedAddonSubtitle }
+    val sessionAddonSubtitles = remember(visible, addonSubtitles) {
+        val unlisted = sessionSelectedAddon?.takeIf { selected ->
+            !selected.isFromPhone && addonSubtitles.none { addonSubtitleOptionId(it) == addonSubtitleOptionId(selected) }
+        }
+        (addonSubtitles + listOfNotNull(unlisted)).map(Subtitle::copy)
+    }
     val sessionInstalledOrder = remember(visible) { installedSubtitleAddonOrder.toList() }
-    val sessionSelectedOptionId = remember(visible) {
+    val sessionSelectedOptionId = remember(visible, hasInternalTracks) {
         selectedSubtitleOptionId(
             internalTracks = sessionInternalTracks,
             selectedInternalIndex = selectedInternalIndex,
@@ -174,26 +202,22 @@ internal fun SubtitleSelectionOverlay(
     // honoured, alphabetical within). The drill-down rails are gone (finding #3); the
     // language ordering machinery is reused as the flat sort. Recomputes on progressive
     // addon arrival (0.8.3 sidecar pipeline) via the sessionAddonSubtitles key.
-    val flatOptions = remember(visible, sessionAddonSubtitles, hideSourceNames) {
+    fun options(tracks: List<TrackInfo>, addons: List<Subtitle>, currentLanguageKey: String): List<SubtitleOptionRailItem> {
         val languageItems = buildSubtitleLanguageRailItems(
-            internalTracks = sessionInternalTracks,
-            addonSubtitles = sessionAddonSubtitles,
+            internalTracks = tracks,
+            addonSubtitles = addons,
             preferredLanguage = subtitleStyle.preferredLanguage,
             secondaryPreferredLanguage = subtitleStyle.secondaryPreferredLanguage,
             showOnlyPreferredLanguages = subtitleStyle.showOnlyPreferredLanguages,
-            currentLanguageKey = selectedSubtitleLanguageKey(
-                internalTracks = sessionInternalTracks,
-                selectedInternalIndex = selectedInternalIndex,
-                selectedAddonSubtitle = selectedAddonSubtitle
-            ),
+            currentLanguageKey = currentLanguageKey,
             unknownLabel = unknownLabel
         )
-        languageItems
+        return languageItems
             .flatMap { language ->
                 buildSubtitleOptionRailItems(
                     selectedLanguageKey = language.key,
-                    internalTracks = sessionInternalTracks,
-                    addonSubtitles = sessionAddonSubtitles,
+                    internalTracks = tracks,
+                    addonSubtitles = addons,
                     installedAddonOrder = sessionInstalledOrder,
                     builtInLabel = builtInLabel,
                     forcedLabel = forcedLabel,
@@ -206,10 +230,41 @@ internal fun SubtitleSelectionOverlay(
                     item.copy(title = flatSubtitleTitle(language.label, language.key, item.title))
                 }
             }
+            // One file listed under two languages is one row, in the first of them: the id is the list's key.
+            .distinctBy { it.id }
+    }
+    val phoneLabel = stringResource(R.string.sub_phone_row)
+    val phoneOption = phoneSubtitle?.let {
+        SubtitleOptionRailItem(
+            id = addonSubtitleOptionId(it),
+            kind = SubtitleOptionKind.ADDON,
+            title = phoneLabel,
+            sourceLabel = "",
+            meta = it.releaseName,
+            addonSubtitle = it
+        )
+    }
+    val flatOptions = remember(visible, sessionInternalTracks, sessionAddonSubtitles, hideSourceNames, phoneOption) {
+        listOfNotNull(phoneOption) + options(
+            sessionInternalTracks,
+            sessionAddonSubtitles,
+            selectedSubtitleLanguageKey(
+                internalTracks = sessionInternalTracks,
+                selectedInternalIndex = selectedInternalIndex,
+                selectedAddonSubtitle = selectedAddonSubtitle
+            )
+        )
     }
 
-    var editorOpen by remember(visible) { mutableStateOf(false) }
-    var currentSelectedOptionId by remember(visible) { mutableStateOf(sessionSelectedOptionId) }
+    var ownPage by remember(visible) { mutableStateOf(SubtitlePanelPage.TRACKS) }
+    val page = if (phonePageOpen) SubtitlePanelPage.PHONE else ownPage
+    // A file that arrives while the panel is open is picked as it lands; mpv names it as selected only once it has loaded.
+    val arrivalsTicked = remember(visible) { intArrayOf(phoneSubtitleArrivals) }
+    var currentSelectedOptionId by remember(visible, phoneSubtitleArrivals, hasInternalTracks) {
+        val arrived = phoneSubtitleArrivals != arrivalsTicked[0]
+        arrivalsTicked[0] = phoneSubtitleArrivals
+        mutableStateOf(if (arrived) phoneOption?.id else sessionSelectedOptionId)
+    }
     val isSelectedSubtitleAss = remember(
         flatOptions,
         currentSelectedOptionId,
@@ -233,40 +288,101 @@ internal fun SubtitleSelectionOverlay(
     }
     // Upstream 0.9.0: style controls are disabled while an ASS/SSA track is selected
     // under libass or MPV (they render the embedded styling themselves).
-    val isStyleDisabledByLibass = isSelectedSubtitleAss && (useLibass || isUsingMpv)
+    // The phone's file never goes through libass (canAttachAddonSubtitleViaSidecar).
+    val phoneSelected = phoneOption != null && currentSelectedOptionId == phoneOption.id
+    val drawnByLibass = useLibass && !phoneSelected
+    val isStyleDisabledByLibass = isSelectedSubtitleAss && (drawnByLibass || isUsingMpv)
     // Without libass, Media3 draws the file's own sizes and colours (exoSubtitleLook).
-    val isOwnSsaStyle = isSelectedSubtitleAss && !useLibass && !isUsingMpv
+    val isOwnSsaStyle = isSelectedSubtitleAss && !drawnByLibass && !isUsingMpv
     val listFocusRequester = remember { FocusRequester() }
     val delayFocusRequester = remember { FocusRequester() }
-    val listState = remember(visible) {
-        val selectedIndex = flatOptions.indexOfFirst { it.id == sessionSelectedOptionId }
-        LazyListState(firstVisibleItemIndex = (selectedIndex + 1).coerceAtLeast(0))
+    val phoneBackFocusRequester = remember { FocusRequester() }
+    // Back from the phone's page the focus goes to the selected row, so the list opens on it again.
+    val listState = remember(visible, phoneSubtitleArrivals, hasInternalTracks, phonePageOpen) {
+        val selectedIndex = flatOptions.indexOfFirst { it.id == currentSelectedOptionId }
+        // The first row leaves None in view above it.
+        LazyListState(firstVisibleItemIndex = if (selectedIndex <= 0) 0 else selectedIndex + 1)
     }
 
-    LaunchedEffect(visible, editorOpen) {
+    LaunchedEffect(visible, page, hasInternalTracks, phoneSubtitleArrivals) {
         if (!visible) return@LaunchedEffect
         kotlinx.coroutines.delay(120)
-        runCatching { (if (editorOpen) delayFocusRequester else listFocusRequester).requestFocus() }
+        val target = when (page) {
+            SubtitlePanelPage.STYLE -> delayFocusRequester
+            SubtitlePanelPage.PHONE -> phoneBackFocusRequester
+            SubtitlePanelPage.TRACKS, SubtitlePanelPage.SECOND -> listFocusRequester
+        }
+        runCatching { target.requestFocus() }
     }
 
     PlayerCompactPanel(
         visible = visible,
-        title = stringResource(R.string.subtitle_dialog_title),
+        title = stringResource(
+            when (page) {
+                SubtitlePanelPage.SECOND -> R.string.subtitle_second
+                SubtitlePanelPage.PHONE -> R.string.sub_phone_send
+                SubtitlePanelPage.TRACKS, SubtitlePanelPage.STYLE -> R.string.subtitle_dialog_title
+            }
+        ),
         modifier = modifier
     ) {
+        if (page == SubtitlePanelPage.PHONE) {
+            PhoneSubtitleScanPage(phonePageUrl, phoneBackFocusRequester, onBack = { onPhonePage(false) })
+            return@PlayerCompactPanel
+        }
+
         PanelActionRow(
-            label = if (editorOpen) {
-                stringResource(R.string.panel_back_to_tracks)
-            } else {
-                stringResource(R.string.subtitle_style_title)
-            },
-            icon = if (editorOpen) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.TextFields,
-            onClick = { editorOpen = !editorOpen }
+            label = stringResource(
+                if (page == SubtitlePanelPage.TRACKS) R.string.subtitle_style_title else R.string.panel_back_to_tracks
+            ),
+            icon = if (page == SubtitlePanelPage.TRACKS) Icons.Default.TextFields else Icons.AutoMirrored.Filled.ArrowBack,
+            onClick = {
+                ownPage = if (page == SubtitlePanelPage.TRACKS) SubtitlePanelPage.STYLE else SubtitlePanelPage.TRACKS
+            }
         )
 
         Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
 
-        if (editorOpen) {
+        if (page == SubtitlePanelPage.TRACKS) {
+            SecondSubtitleButton(
+                value = secondSubtitle?.let { if (it.isFromPhone) phoneLabel else subtitleLanguageLabel(normalizeOverlayLanguageKey(it.lang), unknownLabel) }
+                    ?: stringResource(R.string.subtitle_style_off),
+                unavailable = when {
+                    isUsingMpv -> stringResource(R.string.subtitle_second_not_mpv)
+                    // The live choice: the automatic pick can land while the panel is open.
+                    selectedAddonSubtitle == null && selectedInternalIndex < 0 ->
+                        stringResource(R.string.subtitle_second_needs_main)
+                    else -> null
+                },
+                onClick = { ownPage = SubtitlePanelPage.SECOND }
+            )
+            Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+            PanelActionRow(
+                label = stringResource(R.string.sub_phone_send),
+                icon = Icons.Default.PhoneAndroid,
+                onClick = { onPhonePage(true) }
+            )
+            Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+        }
+
+        if (page == SubtitlePanelPage.SECOND) {
+            val secondOptions = remember(sessionAddonSubtitles, selectedAddonSubtitle, hideSourceNames, phoneOption) {
+                listOfNotNull(phoneOption?.takeIf { it.addonSubtitle?.let(canBeSecondSubtitle) == true }) + options(
+                    emptyList(),
+                    sessionAddonSubtitles.filter(canBeSecondSubtitle),
+                    normalizeOverlayLanguageKey(secondSubtitle?.lang)
+                )
+            }
+            SecondSubtitleList(
+                options = secondOptions,
+                selectedId = secondSubtitle?.let(::addonSubtitleOptionId),
+                isLoadingAddons = isLoadingAddons,
+                selectedFocusRequester = listFocusRequester,
+                matchesFileLabel = matchesFileLabel,
+                accent = accent,
+                onSelect = { onEvent(PlayerEvent.OnSelectSecondSubtitle(it)) }
+            )
+        } else if (page == SubtitlePanelPage.STYLE) {
             SubtitleStyleContent(
                 subtitleStyle = subtitleStyle,
                 isEditingHdrStyle = isEditingHdrStyle,
@@ -290,6 +406,8 @@ internal fun SubtitleSelectionOverlay(
                 item(key = "subtitle_off") {
                     PlayerPanelRow(
                         title = noneLabel,
+                        // Spec 222 X3-08: how people learn the hold; only where there is something to switch.
+                        subtitle = stringResource(R.string.subtitle_none_hold_hint).takeIf { flatOptions.isNotEmpty() },
                         selected = currentSelectedOptionId == null,
                         onClick = {
                             currentSelectedOptionId = null
@@ -299,18 +417,21 @@ internal fun SubtitleSelectionOverlay(
                     )
                 }
                 if (flatOptions.isEmpty() && isLoadingAddons) {
-                    item(key = "subtitle_loading") {
+                    item(key = "subtitle_loading") { SubtitlesLoadingLine() }
+                } else if (flatOptions.isEmpty() && tracksListed) {
+                    item(key = "subtitle_none_found") {
                         Text(
-                            text = stringResource(R.string.subtitle_loading_addon),
-                            style = NuvioTheme.textStyles.meta,
-                            color = NuvioTheme.marquee.onImage3,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            text = stringResource(R.string.sub_none_found),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NuvioTheme.marquee.onImage2,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
                         )
                     }
                 }
                 items(items = flatOptions, key = { it.id }) { item ->
                     PlayerPanelRow(
                         title = item.title,
+                        titleIsContent = true,
                         titleEnd = item.sourceLabel,
                         subtitle = item.meta,
                         titleTag = item.tag,
@@ -342,6 +463,76 @@ internal fun SubtitleSelectionOverlay(
             }
         }
     }
+}
+
+private enum class SubtitlePanelPage { TRACKS, STYLE, SECOND, PHONE }
+
+/** Spec 222 X3-11 (stage two-pick): Off, then what can be the second subtitle; a pick shows at once and the page stays. */
+@Composable
+private fun SecondSubtitleList(
+    options: List<SubtitleOptionRailItem>,
+    selectedId: String?,
+    isLoadingAddons: Boolean,
+    selectedFocusRequester: FocusRequester,
+    matchesFileLabel: String,
+    accent: () -> Color,
+    onSelect: (Subtitle?) -> Unit
+) {
+    val selectedIndex = options.indexOfFirst { it.id == selectedId }
+    val listState = remember { LazyListState(firstVisibleItemIndex = selectedIndex + 1) }
+    LazyColumn(
+        state = listState,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(top = NuvioTheme.spacing.sm, bottom = NuvioTheme.spacing.sm),
+        modifier = Modifier
+            .heightIn(max = 500.dp)
+            .fillMaxWidth()
+    ) {
+        item(key = "second_off") {
+            PlayerPanelRow(
+                title = stringResource(R.string.subtitle_style_off),
+                selected = selectedIndex < 0,
+                onClick = { onSelect(null) },
+                focusRequester = selectedFocusRequester.takeIf { selectedIndex < 0 }
+            )
+        }
+        if (options.isEmpty() && isLoadingAddons) {
+            item(key = "second_loading") { SubtitlesLoadingLine() }
+        }
+        items(items = options, key = { it.id }) { item ->
+            PlayerPanelRow(
+                title = item.title,
+                titleIsContent = true,
+                titleEnd = item.sourceLabel,
+                subtitle = item.meta,
+                titleTag = item.tag,
+                subtitleMark = matchesFileLabel.takeIf { item.matchesFile },
+                markColor = accent,
+                markLeading = true,
+                selected = item.id == selectedId,
+                onClick = { onSelect(item.addonSubtitle) },
+                focusRequester = selectedFocusRequester.takeIf { item.id == selectedId }
+            )
+        }
+        item(key = "second_note") {
+            Text(
+                text = stringResource(R.string.subtitle_second_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = NuvioTheme.marquee.onImage2,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitlesLoadingLine() {
+    Text(
+        text = stringResource(R.string.subtitle_loading_addon),
+        style = NuvioTheme.textStyles.meta,
+        color = NuvioTheme.marquee.onImage3,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+    )
 }
 
 /**
@@ -377,7 +568,7 @@ private fun AutoSyncedChip(focused: Boolean) {
 
 /**
  * Style view (stage 7), one control per line: Delay (opens the delay strip), Preset (Spec 172 S2), Font Size,
- * Font (Spec 172 S3), Bold, Text Color, Text Opacity, Background with its Opacity line (Spec 172 S3), Text edge
+ * Font (Spec 172 S3), Bold, Text Color, Text Opacity, Background with its Opacity line (Spec 172 S3), Corners (Spec 213), Text edge
  * (outline colours on its line, the edge segments under it), Width (outline, Spec 172 S4), Bottom Offset, Reset
  * Defaults. A control that does not apply dims and leaves focus (Reset dims to
  * PanelActionRow's own .45). [isEditingHdrStyle] (Spec 62 H2c, sandbox spec-62-h2-hdr-subtitles
@@ -568,6 +759,13 @@ private fun SubtitleStyleContent(
             plusFocusRequester = backgroundPlus,
             onEvent = onEvent
         )
+        SubtitleCornersRow(
+            subtitleStyle = subtitleStyle,
+            styleEnabled = styleEnabled,
+            isOwnSsaStyle = isOwnSsaStyle,
+            isUsingMpv = isUsingMpv,
+            onEvent = onEvent
+        )
         PanelAdjustRow(
             label = stringResource(R.string.subtitle_edge_style),
             below = {
@@ -703,16 +901,16 @@ private fun SubtitleFontStepper(
             stepTo(next)
         },
         below = if (isUsingMpv) {
-            { SubtitleMpvFontNote() }
+            { SubtitleInfoNote(stringResource(R.string.sub_font_mpv_next_video)) }
         } else {
             null
         }
     )
 }
 
-/** Stage player-mpv: the info line under the Font row while mpv plays. */
+/** The info line under a row: Font on mpv (Spec 172 stage player-mpv), Corners when dimmed (Spec 213). */
 @Composable
-private fun SubtitleMpvFontNote() {
+private fun SubtitleInfoNote(text: String) {
     val tint = NuvioTheme.marquee.settings.infoIconTint
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Icon(
@@ -723,7 +921,7 @@ private fun SubtitleMpvFontNote() {
                 .padding(top = 1.dp)
                 .size(13.dp)
         )
-        Text(text = stringResource(R.string.sub_font_mpv_next_video), style = NuvioTheme.textStyles.panelHelper, color = tint)
+        Text(text = text, style = NuvioTheme.textStyles.panelHelper, color = tint)
     }
 }
 
@@ -772,6 +970,43 @@ private fun SubtitleBackgroundRows(
         onDecrease = { step(-1, plusFocusRequester) },
         onIncrease = { step(1, minusFocusRequester) }
     )
+}
+
+/**
+ * Spec 213 Corners row (sandbox spec-213-subtitle-corners stages 10-13): the background box's corners. Dims and says why
+ * with no box to round or none this engine can round; under libass or mpv on an ASS track ([styleEnabled] off) it only
+ * dims, like the rows around it.
+ */
+@Composable
+internal fun SubtitleCornersRow(
+    subtitleStyle: SubtitleStyleSettings,
+    styleEnabled: Boolean,
+    isOwnSsaStyle: Boolean,
+    isUsingMpv: Boolean,
+    onEvent: (PlayerEvent) -> Unit
+) {
+    val corners = SubtitleBoxCorners.entries
+    val reason = when {
+        !styleEnabled -> null
+        isUsingMpv -> R.string.subtitle_corners_not_libmpv
+        isOwnSsaStyle -> R.string.subtitle_corners_not_ass
+        subtitleOpacityPercent(subtitleStyle.backgroundColor) == 0 -> R.string.subtitle_corners_needs_background
+        else -> null
+    }
+    PanelAdjustRow(
+        label = stringResource(R.string.subtitle_style_corners),
+        below = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PanelSegments(
+                    options = corners.map { subtitleCornersLabel(it) },
+                    selectedIndex = corners.indexOf(subtitleStyle.boxCorners),
+                    enabled = styleEnabled && reason == null,
+                    onSelect = { onEvent(PlayerEvent.OnSetSubtitleBoxCorners(corners[it])) }
+                )
+                if (reason != null) SubtitleInfoNote(stringResource(reason))
+            }
+        }
+    ) {}
 }
 
 /**
@@ -902,7 +1137,7 @@ private fun buildSubtitleLanguageRailItems(
                     val preferredIndex = preferredOrder.indexOf(entry.key)
                     if (preferredIndex >= 0) preferredIndex else Int.MAX_VALUE
                 },
-                { entry -> subtitleLanguageSortLabel(entry.key) }
+                { entry -> subtitleLanguageSortLabel(entry.key, unknownLabel) }
             )
         )
         .map { (key, _) ->
@@ -967,7 +1202,7 @@ private fun buildSubtitleOptionRailItems(
             SubtitleOptionRailItem(
                 id = addonSubtitleOptionId(subtitle),
                 kind = SubtitleOptionKind.ADDON,
-                title = addonSubtitleTitle(subtitle),
+                title = addonSubtitleTitle(subtitle, unknownLabel),
                 sourceLabel = if (hideSourceNames) "" else subtitle.addonName,
                 meta = subtitle.releaseName,
                 addonSubtitle = subtitle,
@@ -1076,8 +1311,8 @@ private fun normalizeOverlayLanguageKeyForTrack(track: TrackInfo): String {
 internal fun internalSubtitleTitle(track: TrackInfo, languageKey: String, unknownLabel: String): String {
     track.name.takeUnless { it.isBlank() || it.equals(track.language, ignoreCase = true) }?.let { return it }
     return languageKey
-        .takeUnless { track.language.isNullOrBlank() || it == SubtitleUnknownLanguageKey || it == "und" }
-        ?.let { Subtitle.languageCodeToName(it) }
+        .takeUnless { track.language.isNullOrBlank() || it == SubtitleUnknownLanguageKey }
+        ?.let { Subtitle.languageCodeToName(it, unknownLabel) }
         ?: unknownLabel
 }
 
@@ -1085,9 +1320,9 @@ internal fun internalSubtitleTitle(track: TrackInfo, languageKey: String, unknow
  * An addon subtitle's title: its Stremio label, else its language's name. The flat list puts the language
  * first, so a label reads "English SDH · Netflix" (Spec 162 S10, A8 N3-16; M1 Q3, escalation e4b6f696).
  */
-internal fun addonSubtitleTitle(subtitle: Subtitle): String =
+internal fun addonSubtitleTitle(subtitle: Subtitle, unknownLabel: String): String =
     subtitle.label?.takeUnless { it.equals(subtitle.lang, ignoreCase = true) }
-        ?: Subtitle.languageCodeToName(PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang))
+        ?: Subtitle.languageCodeToName(PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang), unknownLabel)
 
 /**
  * A flat-list row title: the flat list needs the language on every row (the drill-down implied it), so
@@ -1100,16 +1335,41 @@ internal fun flatSubtitleTitle(languageLabel: String, languageKey: String, title
     return if (variant != null) "$languageLabel $variant" else languageLabel
 }
 
-private fun subtitleLanguageLabel(key: String, unknownLabel: String): String {
+/** Spec 222 X3-08: the hold message's two parts, "Subtitles on" and "English · Built in". */
+@Composable
+internal fun subtitleHoldTitle(notice: SubtitleHoldNotice): String = stringResource(
+    when (notice) {
+        SubtitleHoldNotice.Off -> R.string.player_subtitles_off
+        is SubtitleHoldNotice.On -> R.string.player_subtitles_on
+    }
+)
+
+@Composable
+internal fun subtitleHoldDetail(notice: SubtitleHoldNotice, hideSourceNames: Boolean): String {
+    if (notice !is SubtitleHoldNotice.On) return stringResource(R.string.player_subtitles_off_hint)
+    val unknownLabel = stringResource(R.string.subtitle_language_unknown)
+    if (notice.addon?.isFromPhone == true) return stringResource(R.string.sub_phone_row)
+    val track = notice.track
+    val key = track?.let(::normalizeOverlayLanguageKeyForTrack) ?: normalizeOverlayLanguageKey(notice.addon?.lang)
+    val source = if (track != null) {
+        stringResource(R.string.subtitle_built_in)
+    } else {
+        notice.addon?.addonName?.takeUnless { hideSourceNames || it.isBlank() }
+    }
+    return listOfNotNull(subtitleLanguageLabel(key, unknownLabel), source).joinToString(" · ")
+}
+
+internal fun subtitleLanguageLabel(key: String, unknownLabel: String): String {
     return when (key) {
         SubtitleUnknownLanguageKey -> unknownLabel
-        else -> Subtitle.languageCodeToName(key)
+        else -> Subtitle.languageCodeToName(key, unknownLabel)
     }
 }
 
-private fun subtitleLanguageSortLabel(key: String): String = when (key) {
+/** Sorts by the shown label (und/unk read as [unknownLabel]); the no-language row last. */
+private fun subtitleLanguageSortLabel(key: String, unknownLabel: String): String = when (key) {
     SubtitleUnknownLanguageKey -> "\uFFFF"
-    else -> Subtitle.languageCodeToName(key).lowercase()
+    else -> Subtitle.languageCodeToName(key, unknownLabel).lowercase()
 }
 
 /**

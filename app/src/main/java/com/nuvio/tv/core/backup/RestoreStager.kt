@@ -3,6 +3,10 @@ package com.nuvio.tv.core.backup
 import android.content.Context
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.builtinsources.UsenetBackupSeal
+import com.nuvio.tv.core.server.AndroidPhotoCodec
+import com.nuvio.tv.core.server.PhotoBounds
+import com.nuvio.tv.data.local.MyPhotoGroup
+import com.nuvio.tv.data.local.MyPhotoKind
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +94,7 @@ class RestoreStager internal constructor(
     private val enabled: Boolean,
     /** Seals restored Usenet logins with this TV's key at staging (Spec 163 B1b): the applier copies ciphertext only. */
     private val deviceSealed: DeviceSealedStore,
+    private val photoBounds: (ByteArray) -> PhotoBounds? = AndroidPhotoCodec::bounds,
     private val usableSpace: () -> Long = { filesDir.usableSpace },
 ) {
     @Inject
@@ -222,8 +227,21 @@ class RestoreStager internal constructor(
                 PrefsFiles.write(file, prefs)
             }
             is BackupEntry.TextFile -> writeAtomically(dirs.stagedTvStore(store)) { it.write(entry.text.encodeToByteArray()) }
-            is BackupEntry.Photo -> writeAtomically(File(dirs.stagedPhotos, entry.name)) { it.write(Base64.decode(entry.data)) }
+            is BackupEntry.Photo -> {
+                val bytes = Base64.decode(entry.data)
+                val kind = checkNotNull(BackupCatalog.photoKind(entry.name))
+                // One this app did not write is left out alone: its poster gives way to the pick under it (Spec 212 H8).
+                if (kind.group == MyPhotoGroup.Poster && !isPosterPhoto(bytes, kind)) return
+                writeAtomically(File(dirs.stagedPhotos, entry.name)) { it.write(bytes) }
+            }
         }
+    }
+
+    /** Small, and exactly its [kind]'s size: every card decodes it whole. */
+    private fun isPosterPhoto(bytes: ByteArray, kind: MyPhotoKind): Boolean {
+        if (bytes.size > kind.group.maxBytes) return false
+        val bounds = photoBounds(bytes) ?: return false
+        return bounds.width == kind.width && bounds.height == kind.height
     }
 
     private companion object {

@@ -76,7 +76,7 @@ class TmdbEnrichmentAppendTest {
             TmdbVideosResponse(id = 10, results = listOf(trailer("dQw4w9WgXcQ", "en")))
         )
 
-        val enrichment = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchEnrichment("10", ContentType.MOVIE, "fr")!!
+        val enrichment = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchEnrichment("10", ContentType.MOVIE, "fr")!!
 
         assertEquals(listOf("Actrice"), enrichment.castMembers.map { it.name })
         assertEquals("Amélie", enrichment.castMembers.single().character)
@@ -95,7 +95,7 @@ class TmdbEnrichmentAppendTest {
         coEvery { api.getMovieDetails(10, any(), "fr", any(), any()) } returns
             Response.success(movieDetails(videos = listOf(trailer("abcdefghijk", "fr"))))
 
-        val enrichment = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchEnrichment("10", ContentType.MOVIE, "fr")!!
+        val enrichment = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchEnrichment("10", ContentType.MOVIE, "fr")!!
 
         assertEquals(listOf("abcdefghijk"), enrichment.trailers.map { it.ytId })
         coVerify(exactly = 0) { api.getMovieVideos(any(), any(), any()) }
@@ -140,7 +140,7 @@ class TmdbEnrichmentAppendTest {
             )
         )
 
-        val enrichment = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchEnrichment("20", ContentType.SERIES, "en-US")!!
+        val enrichment = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchEnrichment("20", ContentType.SERIES, "en-US")!!
 
         assertEquals("Hero", enrichment.castMembers.single().character)
         assertEquals(emptyList<String>(), enrichment.director)
@@ -160,7 +160,7 @@ class TmdbEnrichmentAppendTest {
         coEvery { api.getMovieVideos(10, any(), "en-US") } returns Response.success(
             TmdbVideosResponse(id = 10, results = listOf(trailer("dQw4w9WgXcQ", "en")))
         )
-        val service = TmdbMetadataService(api, TEST_TMDB_KEYS)
+        val service = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }
 
         assertNull(service.fetchEnrichment("10", ContentType.MOVIE, "fr"))
         assertNull(service.fetchEnrichment("10", ContentType.MOVIE, "fr"))
@@ -178,7 +178,7 @@ class TmdbEnrichmentAppendTest {
         coEvery { api.getTvVideos(20, any(), "en-US") } returns Response.success(
             TmdbVideosResponse(id = 20, results = listOf(trailer("ABCDEFGHIJK", "en")))
         )
-        val service = TmdbMetadataService(api, TEST_TMDB_KEYS)
+        val service = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }
 
         assertNull(service.fetchEnrichment("20", ContentType.SERIES, "fr"))
         assertNull(service.fetchEnrichment("20", ContentType.SERIES, "fr"))
@@ -196,7 +196,7 @@ class TmdbEnrichmentAppendTest {
             TmdbVideosResponse(id = 10, results = listOf(trailer("dQw4w9WgXcQ", "en")))
         )
 
-        val enrichment = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchEnrichment("10", ContentType.MOVIE, "fr")!!
+        val enrichment = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchEnrichment("10", ContentType.MOVIE, "fr")!!
 
         assertEquals("Le Film", enrichment.localizedTitle)
         assertEquals("Synopsis", enrichment.description)
@@ -225,7 +225,7 @@ class TmdbEnrichmentAppendTest {
             TmdbVideosResponse(id = 20, results = listOf(trailer("ABCDEFGHIJK", "en")))
         )
 
-        val enrichment = TmdbMetadataService(api, TEST_TMDB_KEYS).fetchEnrichment("20", ContentType.SERIES, "fr")!!
+        val enrichment = TmdbMetadataService(api, kotlinx.coroutines.Dispatchers.IO, TEST_TMDB_KEYS) { "Unknown" }.fetchEnrichment("20", ContentType.SERIES, "fr")!!
 
         assertEquals("La Série", enrichment.localizedTitle)
         assertEquals("Résumé", enrichment.description)

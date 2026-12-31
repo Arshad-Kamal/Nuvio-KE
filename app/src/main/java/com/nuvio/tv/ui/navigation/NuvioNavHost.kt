@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
@@ -143,11 +144,12 @@ fun NuvioNavHost(
             }
         }
     ) {
-        composable(Screen.Home.route) {
+        composable(Screen.Home.route) { backStackEntry ->
             HomeScreen(
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeForTitle(itemId, itemType)
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Detail.createRoute(
                             itemId = itemId,
                             itemType = itemType,
@@ -157,20 +159,22 @@ fun NuvioNavHost(
                     )
                 },
                 onContinueWatchingClick = { item ->
-                    navController.navigate(continueWatchingClickRoute(item))
+                    navController.navigateFrom(backStackEntry, continueWatchingClickRoute(item))
                 },
                 onContinueWatchingStartFromBeginning = { item ->
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         continueWatchingClickRoute(item, startFromBeginning = true)
                     )
                 },
                 onContinueWatchingPlayManually = { item ->
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         continueWatchingClickRoute(item, manualSelection = true)
                     )
                 },
                 onNavigateToFolderDetail = { collectionId, folderId ->
-                    navController.navigate(Screen.FolderDetail.createRoute(collectionId, folderId))
+                    navController.navigateFrom(backStackEntry, Screen.FolderDetail.createRoute(collectionId, folderId))
                 },
                 onNavigateToAddons = onOpenAddons
             )
@@ -194,14 +198,18 @@ fun NuvioNavHost(
                 ?.getString("returnToHomeOnBack")
                 ?.toBooleanStrictOrNull() == true
             val returnFocusSeason by savedState.getStateFlow(
-                "returnFocusSeason", detailArgs?.getString("returnFocusSeason")?.toIntOrNull()
+                RETURN_FOCUS_SEASON_KEY, detailArgs?.getString("returnFocusSeason")?.toIntOrNull()
             ).collectAsState()
             val returnFocusEpisode by savedState.getStateFlow(
-                "returnFocusEpisode", detailArgs?.getString("returnFocusEpisode")?.toIntOrNull()
+                RETURN_FOCUS_EPISODE_KEY, detailArgs?.getString("returnFocusEpisode")?.toIntOrNull()
+            ).collectAsState()
+            val returnFocusOverridesRestore by savedState.getStateFlow(
+                RETURN_FOCUS_OVERRIDES_RESTORE_KEY, false
             ).collectAsState()
             val heroRestoreToken by savedState.getStateFlow(
                 "heroRestoreToken", 0
             ).collectAsState()
+            val trailerHeld by savedState.getStateFlow(TRAILER_HELD_KEY, false).collectAsState()
             val heroBackdropUrl = detailArgs?.getString("heroBackdropUrl")?.takeIf { it.isNotBlank() }
             val whenUncapped = rememberWhenUncapped(navController, backStackEntry)
             // Details' three Play entries; remembered so MetaDetailsScreen keeps skipping.
@@ -210,7 +218,9 @@ fun NuvioNavHost(
                 startFromBeginning: Boolean = false
             ): DetailPlayHandler =
                 { videoId, contentType, contentId, title, poster, backdrop, logo, season, episode, episodeName, genres, year, runtime, contentLanguage, streamRequestId ->
-                    navController.navigate(
+                    backStackEntry.markOpenedContent(contentType, contentId)
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Stream.createRoute(
                             videoId = videoId,
                             contentType = contentType,
@@ -237,11 +247,13 @@ fun NuvioNavHost(
             MetaDetailsScreen(
                 returnFocusSeason = returnFocusSeason,
                 returnFocusEpisode = returnFocusEpisode,
+                returnFocusOverridesRestore = returnFocusOverridesRestore,
                 heroRestoreToken = heroRestoreToken,
                 heroBackdropUrl = heroBackdropUrl,
+                trailerHeld = trailerHeld,
+                onTrailerReleased = { savedState[TRAILER_HELD_KEY] = false },
                 onReturnFocusConsumed = {
-                    savedState["returnFocusSeason"] = null
-                    savedState["returnFocusEpisode"] = null
+                    savedState.setDetailReturnFocus(season = null, episode = null)
                 },
                 onBackPress = {
                     if (returnToHomeOnBack) {
@@ -263,10 +275,10 @@ fun NuvioNavHost(
                     }
                 },
                 onNavigateToSearch = { query ->
-                    navController.navigate(Screen.Search.createRoute(query))
+                    navController.navigateFrom(backStackEntry, Screen.Search.createRoute(query))
                 },
                 onNavigateToDiscoverGenre = { type, genre ->
-                    navController.navigate(Screen.Discover.createRoute(type, genre))
+                    navController.navigateFrom(backStackEntry, Screen.Discover.createRoute(type, genre))
                 },
                 onNavigateToTmdbEntityBrowse = { entityKind, entityId, entityName, sourceType, sourceTitle, sectionLabel ->
                     whenUncapped {
@@ -283,7 +295,7 @@ fun NuvioNavHost(
                     }
                 },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
-                    navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
+                    navController.navigateFrom(backStackEntry, Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
                 },
                 onPlayClick = remember(navController) { detailPlayHandler() },
                 onPlayManuallyClick = remember(navController) { detailPlayHandler(manualSelection = true) },
@@ -342,11 +354,10 @@ fun NuvioNavHost(
                     val season = streamArgs?.getString("season")?.toIntOrNull()
                     val episode = streamArgs?.getString("episode")?.toIntOrNull()
                     if (streamContentType.equals("series", ignoreCase = true) && streamContentId.isNotBlank()) {
-                        val detailEntry = runCatching { navController.getBackStackEntry(Screen.Detail.route) }.getOrNull()
+                        val detailEntry = navController.detailEntryOf(streamContentId, streamContentType)
                         if (detailEntry != null) {
-                            detailEntry.savedStateHandle["returnFocusSeason"] = season
-                            detailEntry.savedStateHandle["returnFocusEpisode"] = episode
-                            navController.popBackStack(Screen.Detail.route, inclusive = false)
+                            detailEntry.savedStateHandle.setDetailReturnFocus(season, episode)
+                            navController.popBackTo(detailEntry)
                         } else {
                             navController.navigate(
                                 Screen.Detail.createRoute(
@@ -359,12 +370,12 @@ fun NuvioNavHost(
                                     heroBackdropUrl = streamArgs?.getString("backdrop")
                                 )
                             ) {
+                                // No launchSingleTop: it would reuse another title's Details below (F-3).
                                 popUpTo(Screen.Stream.route) { inclusive = true }
-                                launchSingleTop = true
                             }
                         }
                     } else {
-                        navController.popBackStack()
+                        navController.leaveTitle(streamContentId, streamContentType, returnToHomeOnBack)
                     }
                 },
                 onStreamSelected = { playbackInfo ->
@@ -373,7 +384,7 @@ fun NuvioNavHost(
                         returnToDetailOnBack = returnToDetailOnBack,
                         returnToHomeOnBack = returnToHomeOnBack,
                         startFromBeginning = startFromBeginning
-                    )?.let { route -> navController.navigate(route) }
+                    )?.let { route -> navController.navigateFrom(backStackEntry, route) }
                 },
                 onAutoPlayResolved = { playbackInfo ->
                     playbackInfo.toPlayerRoute(
@@ -453,7 +464,7 @@ fun NuvioNavHost(
                     val args = backStackEntry.arguments
                     val contentId = args?.getString("contentId").orEmpty()
                     if (contentId.isNotBlank()) {
-                        val (focusSeason, focusEpisode) = restoredPlayerFocus(
+                        val focus = restoredPlayerFocus(
                             launchSeason = args?.getString("season")?.toIntOrNull(),
                             launchEpisode = args?.getString("episode")?.toIntOrNull(),
                             playingSeason = backStackEntry.savedStateHandle[PLAYING_SEASON_KEY],
@@ -462,8 +473,9 @@ fun NuvioNavHost(
                         navController.returnToDetailFromPlayer(
                             contentId = contentId,
                             contentType = args?.getString("contentType").orEmpty(),
-                            focusSeason = focusSeason,
-                            focusEpisode = focusEpisode,
+                            focusSeason = focus.season,
+                            focusEpisode = focus.episode,
+                            focusOverridesRestore = focus.switchedInPlace,
                             returnToHomeOnBack = args?.getString("returnToHomeOnBack")?.toBooleanStrictOrNull() == true,
                             heroBackdropUrl = args?.getString("backdrop")
                         )
@@ -480,7 +492,12 @@ fun NuvioNavHost(
                 },
                 // Pushed over the film: the scaffold hides the top bar there, so Back returns here.
                 onOpenNetworkSettings = if (settingsLocked) null else {
-                    { navController.openSettingsAt(SettingsEntry.NETWORK) { navigate(Screen.Settings.route) } }
+                    {
+                        navController.openSettingsAt(SettingsEntry.NETWORK) {
+                            // A second OK during the route fade must not stack a second Settings.
+                            navigate(Screen.Settings.route) { launchSingleTop = true }
+                        }
+                    }
                 },
                 onBackPress = { currentVideoId, currentSeason, currentEpisode, autoPlayEnabled, playbackCompleted ->
                     val args = backStackEntry.arguments
@@ -508,7 +525,7 @@ fun NuvioNavHost(
                         if (returnToDetailOnBack && contentType.equals("series", ignoreCase = true) && contentId.isNotBlank()) {
                             returnToDetail()
                         } else {
-                            navController.popBackStack()
+                            navController.leaveTitle(contentId, contentType, returnToHomeOnBack)
                         }
                     }
 
@@ -553,8 +570,7 @@ fun NuvioNavHost(
                             }
                         }
                         PlayerBackRoute.PREVIOUS_SCREEN -> {
-                            val returnedToStream = navController.popBackStack(Screen.Stream.route, inclusive = false)
-                            if (!returnedToStream) returnToDetailOrPop()
+                            if (!navController.popBackToSourcesOf(args)) returnToDetailOrPop()
                         }
                     }
                 },
@@ -589,15 +605,15 @@ fun NuvioNavHost(
                             popUpTo(Screen.Player.route) { inclusive = true }
                         }
                     } else {
-                        if (exitReason == PlayerExitReason.StillWatchingPrompt) {
-                            val detailEntry = navController.currentBackStack.value
-                                .lastOrNull { it.destination.route?.startsWith("detail/") == true }
+                        if (exitReason != null) {
+                            val holdsTrailer = exitReason == PlayerExitReason.SleepTimer
+                            val detailEntry = navController.detailEntryOf(contentId, contentType)
                             if (detailEntry != null) {
-                                detailEntry.savedStateHandle["returnFocusSeason"] = null
-                                detailEntry.savedStateHandle["returnFocusEpisode"] = null
+                                detailEntry.savedStateHandle.setDetailReturnFocus(season = null, episode = null)
                                 val token = (detailEntry.savedStateHandle.get<Int>("heroRestoreToken") ?: 0) + 1
                                 detailEntry.savedStateHandle["heroRestoreToken"] = token
-                                navController.popBackStack(Screen.Detail.route, inclusive = false)
+                                if (holdsTrailer) detailEntry.savedStateHandle[TRAILER_HELD_KEY] = true
+                                navController.popBackTo(detailEntry)
                             } else {
                                 if (contentId.isNotBlank()) {
                                     navController.navigate(
@@ -610,7 +626,9 @@ fun NuvioNavHost(
                                         )
                                     ) {
                                         popUpTo(Screen.Player.route) { inclusive = true }
-                                        launchSingleTop = true
+                                    }
+                                    if (holdsTrailer) {
+                                        navController.currentBackStackEntry?.savedStateHandle?.set(TRAILER_HELD_KEY, true)
                                     }
                                 } else {
                                     val poppedToStream = navController.popBackStack(Screen.Stream.route, inclusive = true)
@@ -639,15 +657,19 @@ fun NuvioNavHost(
                     }
                 },
                 onPlaybackErrorBack = {
-                    val returnedToStream = navController.popBackStack(Screen.Stream.route, inclusive = false)
-                    if (!returnedToStream) {
-                        val args = backStackEntry.arguments
+                    val args = backStackEntry.arguments
+                    if (!navController.popBackToSourcesOf(args)) {
                         val videoId = args?.getString("videoId").orEmpty()
                         val contentType = args?.getString("contentType").orEmpty()
                         val title = args?.getString("title").orEmpty()
 
+                        val returnToHomeOnBack = args?.getString("returnToHomeOnBack")
+                            ?.toBooleanStrictOrNull() == true
+
                         if (videoId.isBlank() || contentType.isBlank() || title.isBlank()) {
-                            navController.popBackStack()
+                            navController.leaveTitle(
+                                args?.getString("contentId").orEmpty(), contentType, returnToHomeOnBack
+                            )
                         } else {
                             val route = Screen.Stream.createRoute(
                                 videoId = videoId,
@@ -667,13 +689,11 @@ fun NuvioNavHost(
                                 manualSelection = true,
                                 returnToDetailOnBack = args?.getString("returnToDetailOnBack")
                                     ?.toBooleanStrictOrNull() == true,
-                                returnToHomeOnBack = args?.getString("returnToHomeOnBack")
-                                    ?.toBooleanStrictOrNull() == true
+                                returnToHomeOnBack = returnToHomeOnBack
                             )
 
                             navController.navigate(route) {
                                 popUpTo(Screen.Player.route) { inclusive = true }
-                                launchSingleTop = true
                             }
                         }
                     }
@@ -691,7 +711,8 @@ fun NuvioNavHost(
                 underTopBar = backStackEntry.destination.route in topBarRoutes,
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Detail.createRoute(
                             itemId = itemId,
                             itemType = itemType,
@@ -701,7 +722,8 @@ fun NuvioNavHost(
                     )
                 },
                 onNavigateToSeeAll = { catalogId, addonId, type ->
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.CatalogSeeAll.createRoute(catalogId, addonId, type, fromSearch = true)
                     )
                 }
@@ -722,7 +744,8 @@ fun NuvioNavHost(
                 underTopBar = backStackEntry.destination.route in topBarRoutes,
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Detail.createRoute(
                             itemId = itemId,
                             itemType = itemType,
@@ -750,7 +773,7 @@ fun NuvioNavHost(
                 .getStateFlow<String?>(LIVE_TV_OPEN_COUNTRY, null)
                 .collectAsState()
             LiveTvScreen(
-                onOpenSources = { add, scan -> navController.navigate(Screen.LiveTvSources.createRoute(add, scan)) },
+                onOpenSources = { add, scan -> navController.navigateFrom(it, Screen.LiveTvSources.createRoute(add, scan)) },
                 openCountry = openCountry,
                 onCountryOpened = { it.savedStateHandle[LIVE_TV_OPEN_COUNTRY] = null }
             )
@@ -780,11 +803,12 @@ fun NuvioNavHost(
             )
         }
 
-        composable(Screen.Library.route) {
+        composable(Screen.Library.route) { backStackEntry ->
             LibraryScreen(
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Detail.createRoute(
                             itemId = itemId,
                             itemType = itemType,
@@ -796,10 +820,11 @@ fun NuvioNavHost(
             )
         }
 
-        composable(Screen.Calendar.route) {
+        composable(Screen.Calendar.route) { backStackEntry ->
             CalendarScreen(
                 onNavigateToDetail = { contentId, season, episode, backdropUrl ->
-                    navController.navigate(
+                    navController.navigateFrom(
+                        backStackEntry,
                         Screen.Detail.createRoute(
                             itemId = contentId,
                             itemType = "series",
@@ -826,18 +851,21 @@ fun NuvioNavHost(
                     backStackEntry.savedStateHandle[Screen.Settings.ENTRY_KEY] = null
                     backStackEntry.savedStateHandle[Screen.Settings.ENTRY_RELEASE_KEY] = null
                 },
-                onNavigateToAddons = { navController.navigate(Screen.AddonManager.route) },
-                onNavigateToCatalogOrder = { navController.navigate(Screen.CatalogOrder.route) },
-                onNavigateToCollections = { navController.navigate(Screen.Collections.route) },
-                onNavigateToAuthQrSignIn = { navController.navigate(Screen.AuthQrSignIn.route) },
-                onNavigateToManageProfiles = { navController.navigate(Screen.ManageProfiles.route) },
+                onNavigateToAddons = { navController.navigateFrom(backStackEntry, Screen.AddonManager.route) },
+                onNavigateToCatalogOrder = { navController.navigateFrom(backStackEntry, Screen.CatalogOrder.route) },
+                onNavigateToCollections = { navController.navigateFrom(backStackEntry, Screen.Collections.route) },
+                onNavigateToAuthQrSignIn = { navController.navigateFrom(backStackEntry, Screen.AuthQrSignIn.route) },
+                onNavigateToManageProfiles = { navController.navigateFrom(backStackEntry, Screen.ManageProfiles.route) },
                 onNavigateToDpadComboSetup = { mode ->
-                    navController.navigate(Screen.DpadComboSetup.createRoute(mode))
+                    navController.navigateFrom(backStackEntry, Screen.DpadComboSetup.createRoute(mode))
                 },
                 // Spec 80 D2: a release video by URL alone; with no content id the player keeps no
                 // progress or per-title state, and Back returns here.
                 onPlayReleaseVideo = { url, title ->
-                    navController.navigate(Screen.Player.createRoute(streamUrl = url, title = title, releaseVideo = true))
+                    navController.navigateFrom(
+                        backStackEntry,
+                        Screen.Player.createRoute(streamUrl = url, title = title, releaseVideo = true)
+                    )
                 }
             )
         }
@@ -876,10 +904,10 @@ fun NuvioNavHost(
             )
         }
 
-        composable(Screen.Collections.route) {
+        composable(Screen.Collections.route) { backStackEntry ->
             com.nuvio.tv.ui.screens.collection.CollectionManagementScreen(
                 onNavigateToEditor = { collectionId ->
-                    navController.navigate(Screen.CollectionEditor.createRoute(collectionId))
+                    navController.navigateFrom(backStackEntry, Screen.CollectionEditor.createRoute(collectionId))
                 },
                 onBack = { navController.popBackStack() }
             )
@@ -902,11 +930,11 @@ fun NuvioNavHost(
                 navArgument("collectionId") { type = NavType.StringType },
                 navArgument("folderId") { type = NavType.StringType }
             )
-        ) {
+        ) { backStackEntry ->
             com.nuvio.tv.ui.screens.collection.FolderDetailScreen(
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeForTitle(itemId, itemType)
-                    navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl, heroBackdropUrl = heroBackdrop))
+                    navController.navigateFrom(backStackEntry, Screen.Detail.createRoute(itemId, itemType, addonBaseUrl, heroBackdropUrl = heroBackdrop))
                 },
                 onBack = { navController.popBackStack() },
                 onAddTmdbKey = onOpenTmdbKeySettings
@@ -959,7 +987,7 @@ fun NuvioNavHost(
                     searchViewModel = androidx.hilt.navigation.compose.hiltViewModel<com.nuvio.tv.ui.screens.search.SearchViewModel>(searchBackStackEntry),
                     onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                         val heroBackdrop = HeroBackdropState.consumeForTitle(itemId, itemType)
-                        navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl, heroBackdropUrl = heroBackdrop))
+                        navController.navigateFrom(backStackEntry, Screen.Detail.createRoute(itemId, itemType, addonBaseUrl, heroBackdropUrl = heroBackdrop))
                     },
                     onBackPress = { navController.popBackStack() }
                 )
@@ -975,11 +1003,11 @@ fun NuvioNavHost(
                 optionalStringArg("sourceTitle"),
                 optionalStringArg("sectionLabel")
             )
-        ) {
+        ) { backStackEntry ->
             CastDetailScreen(
                 onBackPress = { navController.popBackStack() },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
-                    navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
+                    navController.navigateFrom(backStackEntry, Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
                 },
                 onAddTmdbKey = onOpenTmdbKeySettings
             )
@@ -998,11 +1026,11 @@ fun NuvioNavHost(
                 optionalStringArg("sourceTitle"),
                 optionalStringArg("sectionLabel")
             )
-        ) {
+        ) { backStackEntry ->
             TmdbEntityBrowseScreen(
                 onBackPress = { navController.popBackStack() },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
-                    navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
+                    navController.navigateFrom(backStackEntry, Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
                 },
                 onAddTmdbKey = onOpenTmdbKeySettings
             )
@@ -1046,18 +1074,53 @@ private fun rememberWhenUncapped(
 private const val PLAYING_SEASON_KEY = "playingSeason"
 private const val PLAYING_EPISODE_KEY = "playingEpisode"
 
+/** On a Details entry the sleep timer returned to (Spec 222 X3-01): its trailer waits for a key press. */
+private const val TRAILER_HELD_KEY = "trailerHeld"
+
+/** A Details entry's return focus request (its route arguments seed the first two; see [setDetailReturnFocus]). */
+internal const val RETURN_FOCUS_SEASON_KEY = "returnFocusSeason"
+internal const val RETURN_FOCUS_EPISODE_KEY = "returnFocusEpisode"
+
+/**
+ * Spec 199 S2 (12/F38): true = the request wins over the restore Details saved for the button pressed to leave it,
+ * which a restored entry otherwise keeps (its `rememberSaveable` handled flag ignores a new request).
+ */
+internal const val RETURN_FOCUS_OVERRIDES_RESTORE_KEY = "returnFocusOverridesRestore"
+
+/**
+ * The one writer of a Details entry's return focus request: season, episode and the override mark always move
+ * together, so no request inherits a stale mark. Null season and episode = no request (consumed or cleared).
+ */
+internal fun SavedStateHandle.setDetailReturnFocus(season: Int?, episode: Int?, overridesRestore: Boolean = false) {
+    this[RETURN_FOCUS_SEASON_KEY] = season
+    this[RETURN_FOCUS_EPISODE_KEY] = episode
+    this[RETURN_FOCUS_OVERRIDES_RESTORE_KEY] = overridesRestore
+}
+
+/** Details focus for a restored player; [switchedInPlace] = the playing episode is not the launch one. */
+internal data class RestoredPlayerFocus(val season: Int?, val episode: Int?, val switchedInPlace: Boolean)
+
 /**
  * Spec 164 P5 (Arshad 404603cb): the Details focus for a player restored after process death. The episode playing
  * when the process died (switched in place) wins over the launch episode; with none saved (a movie, or a route saved
- * before this), the launch's.
+ * before this), the launch's. Spec 199 S2: only a switched episode overrides Details' own restore; otherwise Details
+ * keeps returning to the button pressed, as on a plain Back.
  */
 internal fun restoredPlayerFocus(
     launchSeason: Int?,
     launchEpisode: Int?,
     playingSeason: Int?,
     playingEpisode: Int?
-): Pair<Int?, Int?> =
-    if (playingEpisode != null) playingSeason to playingEpisode else launchSeason to launchEpisode
+): RestoredPlayerFocus =
+    if (playingEpisode != null) {
+        RestoredPlayerFocus(
+            season = playingSeason,
+            episode = playingEpisode,
+            switchedInPlace = playingSeason != launchSeason || playingEpisode != launchEpisode
+        )
+    } else {
+        RestoredPlayerFocus(launchSeason, launchEpisode, switchedInPlace = false)
+    }
 
 /** Optional route argument: nullable String, absent = [default]. */
 private fun optionalStringArg(name: String, default: String? = null): NamedNavArgument = navArgument(name) {
@@ -1116,30 +1179,25 @@ private fun StreamPlaybackInfo.toPlayerRoute(
 }
 
 /**
- * Player -> Detail: pops back to this title's Detail entry (same item id; same type when
- * both are known) and asks it to refocus [focusSeason]/[focusEpisode]; with no such entry,
- * replaces the player with a fresh Detail.
+ * Player -> Detail: pops back to this title's Detail entry ([detailEntryOf]) and asks it to refocus
+ * [focusSeason]/[focusEpisode]; with no such entry, replaces the player with a fresh Detail (never
+ * launchSingleTop, which would reuse another title's Details below, F-3). [focusOverridesRestore]: on an
+ * existing entry the request wins over its saved restore (RETURN_FOCUS_OVERRIDES_RESTORE_KEY); a fresh
+ * Detail always takes its request.
  */
-private fun NavHostController.returnToDetailFromPlayer(
+internal fun NavHostController.returnToDetailFromPlayer(
     contentId: String,
     contentType: String,
     focusSeason: Int?,
     focusEpisode: Int?,
+    focusOverridesRestore: Boolean = false,
     returnToHomeOnBack: Boolean,
     heroBackdropUrl: String?
 ) {
-    val detailEntry = currentBackStack.value
-        .lastOrNull {
-            val itemId = it.arguments?.getString("itemId").orEmpty()
-            val itemType = it.arguments?.getString("itemType").orEmpty()
-            it.destination.route?.startsWith("detail/") == true &&
-                itemId == contentId &&
-                (itemType.isBlank() || contentType.isBlank() || itemType.equals(contentType, ignoreCase = true))
-        }
+    val detailEntry = detailEntryOf(contentId, contentType)
     if (detailEntry != null) {
-        detailEntry.savedStateHandle["returnFocusSeason"] = focusSeason
-        detailEntry.savedStateHandle["returnFocusEpisode"] = focusEpisode
-        popBackStack(Screen.Detail.route, inclusive = false)
+        detailEntry.savedStateHandle.setDetailReturnFocus(focusSeason, focusEpisode, focusOverridesRestore)
+        popBackTo(detailEntry)
     } else {
         navigate(
             Screen.Detail.createRoute(
@@ -1153,7 +1211,6 @@ private fun NavHostController.returnToDetailFromPlayer(
             )
         ) {
             popUpTo(Screen.Player.route) { inclusive = true }
-            launchSingleTop = true
         }
     }
 }

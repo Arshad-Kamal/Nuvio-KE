@@ -306,6 +306,7 @@ class DevicePlayerSettingsStoreTest {
         call("setSubtitleFont") { setSubtitleFont("font-1", "Montserrat Medium") }
         call("setSubtitleTextColor") { setSubtitleTextColor(1) }
         call("setSubtitleBackgroundColor") { setSubtitleBackgroundColor(2) }
+        call("setSubtitleBoxCorners") { setSubtitleBoxCorners(SubtitleBoxCorners.ROUND) }
         call("setSubtitleEdgeStyle") { setSubtitleEdgeStyle(SubtitleEdgeStyle.DROP_SHADOW) }
         call("setSubtitleOutlineColor") { setSubtitleOutlineColor(3) }
         call("setSubtitleOutlineWidth") { setSubtitleOutlineWidth(4) }
@@ -317,6 +318,7 @@ class DevicePlayerSettingsStoreTest {
         call("setSubtitleShowOnlyPreferredLanguages") { setSubtitleShowOnlyPreferredLanguages(true) }
         call("setSubtitleStripSdh") { setSubtitleStripSdh(true) }
         call("setSubtitleAutoSyncEnabled") { setSubtitleAutoSyncEnabled(true) }
+        call("setSubtitlesAfterRewind") { setSubtitlesAfterRewind(true) }
         call("setLastPlaybackDiagnostics") { setLastPlaybackDiagnostics(LastPlaybackDiagnostics.EMPTY) }
 
         // Drift guard: a new public writer must join this test (and pick its store).

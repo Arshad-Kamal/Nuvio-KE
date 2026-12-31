@@ -5,6 +5,7 @@ import android.util.Log
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.ContinueWatchingSettingsDataStore
 import com.nuvio.tv.data.mdblist.MdbListHomeRows
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -26,11 +27,12 @@ internal const val TRACKING_AUTOMATIC_REFRESH_INTERVAL_MS = 5L * 60_000L
  * When connected trackers refresh by themselves (Spec 104 S2d): when the app comes to the front (cold start included)
  * at most every [TRACKING_AUTOMATIC_REFRESH_INTERVAL_MS], and on a profile switch. Never on a timer: both services
  * penalise polling. Runs apart from `StartupSyncService`, which is gated on a Nuvio account; trackers sync without one.
- * In a build with no tracker it does nothing.
+ * A run in which a tracker could not be reached does not count for the five minutes, so the next return to the app tries
+ * again (Spec 201 L16-10). In a build with no tracker it does nothing.
  *
  * Spec 166 D21: only trackers in use ([inUse]: the profile's chosen Continue Watching and Library sources, plus MDBList
  * while its Watchlist row is on Home, D24) sync. Every other connected tracker only sends the marks it held while its day was
- * spent ([TrackingRefreshIntent.HELD_MARKS]); its library is not refreshed.
+ * spent or Simkl's write lock was on ([TrackingRefreshIntent.HELD_MARKS]); its library is not refreshed.
  */
 @Singleton
 class TrackingSyncScheduler internal constructor(
@@ -97,16 +99,20 @@ class TrackingSyncScheduler internal constructor(
                 TrackingProviderId.entries.toSet()
             }
             val idle = TrackingProviderId.entries.toSet() - used
+            var unreachable = false
             progressRefresh.refreshConnected(TrackingRefreshIntent.AUTOMATIC, oneAtATime = true, heldMarksOnly = idle)
                 .forEach { failure ->
+                    if (failure.cause is IOException) unreachable = true
                     Log.w(TAG, "${failure.providerId.storageId} progress refresh failed: ${failure.cause.javaClass.simpleName}")
                 }
             val connected = registry.connectedProviderIds()
             libraryProviders.providers().filter { it.providerId in connected && it.providerId in used }.forEach { provider ->
                 trackerCallFailure { provider.refresh(TrackingRefreshIntent.AUTOMATIC) }?.let { error ->
+                    if (error is IOException) unreachable = true
                     Log.w(TAG, "${provider.providerId.storageId} library refresh failed: ${error.javaClass.simpleName}")
                 }
             }
+            if (unreachable) lastRunAtMs -= profileId
         }
     }
 }

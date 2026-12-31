@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,16 +32,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Text
@@ -53,6 +61,8 @@ import com.nuvio.tv.domain.contentfilter.HiddenTitle
 import com.nuvio.tv.domain.model.ContentRatingCap
 import com.nuvio.tv.domain.model.ProfileBackgroundSelection
 import com.nuvio.tv.domain.model.ProfileLookPick
+import com.nuvio.tv.livetv.data.LiveChannelLimit
+import com.nuvio.tv.livetv.ui.LiveChannelCatalog
 import com.nuvio.tv.ui.components.AvatarPickerGrid
 import com.nuvio.tv.ui.components.AvatarTile
 import com.nuvio.tv.ui.components.BundledBackgrounds
@@ -75,7 +85,10 @@ import com.nuvio.tv.ui.screens.collection.EditorHeaderActions
 import com.nuvio.tv.ui.screens.home.MarqueeBreadcrumb
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import com.nuvio.tv.ui.util.requestFocusAfterFrames
+import java.text.NumberFormat
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The one profile editor (u10 stages 7, 8) for a new profile or an edit, full screen over the
@@ -87,7 +100,10 @@ import com.nuvio.tv.ui.util.requestFocusAfterFrames
  * Cancel with changes asks "Discard changes?". [onSubmit] saves and reports back: true closes
  * (the caller), false re-arms the button (the caller shows the failure toast).
  * Under the Name field the Access block (Spec 34 D17, sandbox `l9-live-tv-profile-switch`): the
- * Live TV switch when [liveTvEditable] (Manage profiles, primary active), else a read-only note;
+ * Live TV switch when [liveTvEditable] (Manage profiles, primary active), else a read-only note; under it, while
+ * Live TV is on and the rating limit is editable, Live TV channels (Spec 220 D4, sandbox `spec-220-live-tv-features`
+ * stages A1-A3): a row opening [LiveChannelsPage] over the home's channels ([liveChannelCatalog], collected only
+ * while the row needs them);
  * then the Rating limit (Spec 64 K2, sandbox `spec-64-k2-rating-cap` stages 1-3) per
  * [ratingLimitAccess]: a row opening [RatingLimitPanel] ([openProfiles] for its lock line), a
  * note, or nothing. Then Content filters (Spec 117 P9, sandbox `spec-117-content-filters` stages 1-4,
@@ -113,6 +129,7 @@ internal fun ProfileEditor(
     contentFilterAccess: ContentFilterAccess,
     builtInPacks: List<FilterPack>,
     tagSearch: (suspend (String) -> OwnTagSearchResult)?,
+    liveChannelCatalog: StateFlow<LiveChannelCatalog?>,
     filterPreview: FilterPreviewInputs?,
     onDismiss: () -> Unit,
     onSubmit: (onResult: (Boolean) -> Unit) -> Unit,
@@ -127,6 +144,7 @@ internal fun ProfileEditor(
     val tokens = marquee.profiles
     val nameFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var confirmDiscard by remember { mutableStateOf(false) }
     // One save in flight per press; a failure re-arms it.
     var saving by remember { mutableStateOf(false) }
@@ -151,6 +169,19 @@ internal fun ProfileEditor(
     var filtersPageOpen by remember { mutableStateOf(false) }
     var returnToFiltersRow by remember { mutableStateOf(false) }
     val filtersRowFocus = remember { FocusRequester() }
+    // OK on Live TV channels: the page shows once the home's channels are read; leaving the row meanwhile drops it.
+    var channelsPageAsked by remember { mutableStateOf(false) }
+    var returnToChannelsRow by remember { mutableStateOf(false) }
+    val channelsRowFocus = remember { FocusRequester() }
+    val fourAccessRows = liveTvEditable && ratingLimitAccess == RatingLimitAccess.EDIT
+    val channelsRowShown = fourAccessRows && draft.liveTvEnabled
+    val catalog = if (channelsRowShown && (draft.liveChannels.limited || channelsPageAsked)) {
+        liveChannelCatalog.collectAsState().value
+    } else {
+        null
+    }
+    val channelsPageOpen = channelsPageAsked && catalog != null
+    val channelsUnreadable = draft.originalLiveChannels == LiveChannelLimit.Unreadable && !draft.liveChannelsChanged
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val listedPacks = remember(builtInPacks, context, locale) {
@@ -165,7 +196,7 @@ internal fun ProfileEditor(
     val showTabs = !draft.isCreate
     // An in-tree layer drawn over the editor (each holds focus in itself). Its open request leaves the
     // editor's group, so the editor's trap must let it go (a requestFocus runs that trap too: 117 F2).
-    val layerOpen = filtersPageOpen || ratingPanelOpen || heldPhoto != null
+    val layerOpen = channelsPageOpen || filtersPageOpen || ratingPanelOpen || heldPhoto != null
 
     val leave: () -> Unit = { if (draft.hasChanges) confirmDiscard = true else onDismiss() }
     // The discard panel is its own window with its own Back; the keyboard takes the first Back itself.
@@ -184,6 +215,12 @@ internal fun ProfileEditor(
         if (returnToFiltersRow) {
             filtersRowFocus.requestFocusAfterFrames()
             returnToFiltersRow = false
+        }
+    }
+    LaunchedEffect(returnToChannelsRow) {
+        if (returnToChannelsRow) {
+            channelsRowFocus.requestFocusAfterFrames()
+            returnToChannelsRow = false
         }
     }
     LaunchedEffect(returnToPicker) {
@@ -235,8 +272,11 @@ internal fun ProfileEditor(
 
             Column(
                 modifier = Modifier
-                    .padding(start = NuvioTheme.layout.tvSafeHorizontal, top = EDITOR_COLUMN_TOP)
-                    .editorColumnTopFade()
+                    .padding(start = NuvioTheme.layout.tvSafeHorizontal)
+                    .offset(y = if (fourAccessRows) EDITOR_COLUMN_TOP - EDITOR_FOURTH_ROW else EDITOR_COLUMN_TOP)
+                    // Its rows keep their height where the raised column is taller than the screen.
+                    .wrapContentHeight(Alignment.Top, unbounded = true)
+                    .editorColumnTopFade(raised = if (fourAccessRows) EDITOR_FOURTH_ROW else 0.dp)
                     .width(tokens.editorPreviewWidth),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(tokens.editorPreviewGap)
@@ -249,7 +289,7 @@ internal fun ProfileEditor(
                 )
                 Text(
                     text = draft.name.ifBlank { stringResource(R.string.profile_name_placeholder) },
-                    style = NuvioTheme.textStyles.profileEditorName,
+                    style = NuvioTheme.textStyles.profileEditorName.let { if (draft.name.isBlank()) it else it.forContent() },
                     color = if (draft.name.isBlank()) marquee.onImage3 else NuvioPrimitives.white,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -268,8 +308,8 @@ internal fun ProfileEditor(
                         maxLength = ProfileEditorDraft.NAME_MAX,
                         placeholder = stringResource(R.string.profile_name_placeholder),
                         focusRequester = nameFocus,
-                        // Done moves on to the picker on the right.
-                        onDone = { focusManager.moveFocus(FocusDirection.Right) }
+                        // Done moves on to the picker at the end side (the left in RTL, Spec 192 D13).
+                        onDone = { focusManager.moveFocus(if (rtl) FocusDirection.Left else FocusDirection.Right) }
                     )
                 }
                 AccessBlock(
@@ -277,7 +317,22 @@ internal fun ProfileEditor(
                     liveTvEditable = liveTvEditable,
                     ratingLimitAccess = ratingLimitAccess,
                     ratingRowFocus = ratingRowFocus,
-                    onOpenRatingLimit = { ratingPanelOpen = true }
+                    onOpenRatingLimit = { ratingPanelOpen = true },
+                    liveChannelsRow = {
+                        if (channelsRowShown) {
+                            LiveChannelsRow(
+                                draft = draft,
+                                // Not counted again on every tick under the open page.
+                                catalog = catalog.takeUnless { channelsPageOpen },
+                                unreadable = channelsUnreadable,
+                                loading = catalog == null && (draft.liveChannels.limited || channelsPageAsked),
+                                onOpen = { channelsPageAsked = true },
+                                modifier = Modifier
+                                    .focusRequester(channelsRowFocus)
+                                    .onFocusChanged { if (!it.isFocused && !channelsPageOpen) channelsPageAsked = false }
+                            )
+                        }
+                    }
                 ) {
                     ContentFiltersAccess(
                         draft = draft,
@@ -371,6 +426,8 @@ internal fun ProfileEditor(
                 when (photo.kind) {
                     MyPhotoKind.Avatar -> draft.useLocalAvatar(pick)
                     MyPhotoKind.Background -> draft.useLocalBackground(pick)
+                    // The poster maker's; the store does not list them here.
+                    MyPhotoKind.Poster, MyPhotoKind.Landscape -> Unit
                 }
                 closePanel()
             },
@@ -402,6 +459,23 @@ internal fun ProfileEditor(
             preview = filterPreview,
             hiddenTitles = hiddenTitles,
             onUnhide = onUnhide
+        )
+    }
+
+    if (channelsPageOpen) {
+        LiveChannelsPage(
+            crumbs = listOf(profilesCrumb, profileCrumb, stringResource(R.string.profile_live_channels_label)),
+            profileName = draft.name,
+            avatarColorHex = draft.colorHex,
+            avatarArt = draft.selectedArt(avatarCatalog, library, catalogImageUrl),
+            catalog = catalog,
+            choice = draft.liveChannels,
+            unreadable = channelsUnreadable,
+            onEdit = draft::editLiveChannels,
+            onDismiss = {
+                channelsPageAsked = false
+                returnToChannelsRow = true
+            }
         )
     }
 
@@ -454,9 +528,10 @@ private fun ColumnScope.AvatarColumn(
 ) {
     val marquee = NuvioTheme.marquee
     var addFocused by remember { mutableStateOf(false) }
-    val tiles = remember(avatarCatalog, photos) {
+    val context = LocalContext.current
+    val tiles = remember(avatarCatalog, photos, context) {
         photos.map { AvatarTile.Photo(it, formatPhotoDate(it.addedAt)) } +
-            BundledCreatures.all.map(AvatarTile::Creature) +
+            BundledCreatures.all.map { AvatarTile.Creature(it, context.getString(it.nameRes)) } +
             avatarCatalog.map(AvatarTile::Server)
     }
     AvatarPickerGrid(
@@ -523,7 +598,7 @@ private fun FocusedTileLabel(name: String, detail: String?) {
 
 /**
  * The Access block: the Live TV switch, or (not editable here) the value as a note (D17 Q3); then
- * the Rating limit row (OK = [onOpenRatingLimit]), its note, or nothing ([ratingLimitAccess]); then
+ * [liveChannelsRow]; then the Rating limit row (OK = [onOpenRatingLimit]), its note, or nothing ([ratingLimitAccess]); then
  * [trailing] (Content filters).
  */
 @Composable
@@ -533,6 +608,7 @@ private fun AccessBlock(
     ratingLimitAccess: RatingLimitAccess,
     ratingRowFocus: FocusRequester,
     onOpenRatingLimit: () -> Unit,
+    liveChannelsRow: @Composable () -> Unit,
     trailing: @Composable () -> Unit
 ) {
     val name = draft.name.trim().ifEmpty { stringResource(R.string.profile_live_tv_unnamed) }
@@ -563,6 +639,7 @@ private fun AccessBlock(
                 )
             )
         }
+        liveChannelsRow()
         val cap = draft.ratingCap
         when (ratingLimitAccess) {
             RatingLimitAccess.EDIT -> MarqueeValueRow(
@@ -584,6 +661,53 @@ private fun AccessBlock(
         }
         trailing()
     }
+}
+
+/**
+ * Live TV channels under the Live TV switch (Spec 220 stage A1): "All", or how many channels the profile gets and what
+ * was chosen; OK = [onOpen]. The count waits for the home's channels ([catalog], [loading] while they are read).
+ */
+@Composable
+private fun LiveChannelsRow(
+    draft: ProfileEditorDraft,
+    catalog: LiveChannelCatalog?,
+    unreadable: Boolean,
+    loading: Boolean,
+    onOpen: () -> Unit,
+    modifier: Modifier
+) {
+    val name = draft.name.trim().ifEmpty { stringResource(R.string.profile_live_tv_unnamed) }
+    val choice = draft.liveChannels
+    val numbers = remember { NumberFormat.getIntegerInstance() }
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val label = categoryLabel(catalog)
+    MarqueeValueRow(
+        label = stringResource(R.string.profile_live_channels_label),
+        value = when {
+            loading -> "…"
+            !choice.limited -> stringResource(R.string.live_channels_all)
+            else -> remember(catalog, choice) { catalog?.count(choice) }?.let(numbers::format)
+        },
+        helper = when {
+            !choice.limited -> stringResource(R.string.live_channels_all_helper, name)
+            unreadable -> stringResource(R.string.live_channels_unreadable, name)
+            choice.nothingPicked -> stringResource(R.string.live_channels_only_none, name)
+            else -> {
+                val categories = remember(choice.categories, label, locale) { categoryOrder(choice.categories, locale, label).map(label) }
+                val single = choice.channels.size
+                listOfNotNull(
+                    enabledNamesSummary(categories, { n -> context.getString(R.string.content_filter_badge_more, n) })
+                        .takeIf { categories.isNotEmpty() },
+                    pluralStringResource(R.plurals.live_channels_single_count, single, numbers.format(single)).takeIf { single > 0 }
+                ).joinToString()
+            }
+        },
+        onClick = onOpen,
+        modifier = modifier,
+        // Its lines run longer than the other rows' (nothing chosen, unreadable).
+        trailingFirst = true
+    )
 }
 
 /**
@@ -637,15 +761,20 @@ private val EDITOR_COLUMN_TOP = 6.dp
 private val EDITOR_FADE_START = 52.dp
 private val EDITOR_FADE_END = 84.dp
 
-private fun Modifier.editorColumnTopFade(): Modifier = this
+// Spec 220 stage A1 (`.l10pv` top:-58px): the column rises once more where a fourth Access row (Live TV channels) can
+// show, with Live TV off too, so the switch never moves under the focus that flips it.
+private val EDITOR_FOURTH_ROW = 64.dp
+
+/** The fade stays where it is on screen: [raised] is how much higher the column starts. */
+private fun Modifier.editorColumnTopFade(raised: Dp): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
         drawRect(
             brush = Brush.verticalGradient(
                 listOf(Color.Transparent, Color.Black),
-                startY = EDITOR_FADE_START.toPx(),
-                endY = EDITOR_FADE_END.toPx()
+                startY = (EDITOR_FADE_START + raised).toPx(),
+                endY = (EDITOR_FADE_END + raised).toPx()
             ),
             blendMode = BlendMode.DstIn
         )

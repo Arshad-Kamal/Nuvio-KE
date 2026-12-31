@@ -33,6 +33,8 @@ object SubtitleCharsetDetector {
     private val CHARSET_EUC_KR: Charset = safeCharset("EUC-KR")
 
     private const val MAX_SAMPLE_BYTES = 4096
+    private const val MIN_UTF8_SEQUENCES = 10
+    private const val UTF8_SEQUENCES_PER_DAMAGED_BYTE = 50
     private val MARKUP_TAG = Regex("<[^>]*>|\\{[^}]*\\}")
     private val WHITESPACE = Regex("\\s+")
 
@@ -62,7 +64,7 @@ object SubtitleCharsetDetector {
             return String(bytes, offset + 2, length - 2, StandardCharsets.UTF_16BE)
         }
 
-        if (isFastValidUtf8(bytes, offset, length)) {
+        if (isFastValidUtf8(bytes, offset, length) || isDamagedUtf8(bytes, offset, length)) {
             val utf8 = String(bytes, offset, length, StandardCharsets.UTF_8)
             return repairDoubleEncodedUtf8IfNeeded(utf8, languageHint)
         }
@@ -280,6 +282,39 @@ object SubtitleCharsetDetector {
             }
         }
         return true
+    }
+
+    /**
+     * UTF-8 with a few damaged bytes: a file cut inside a character, or one Latin-1 line added to it. Decoding it
+     * as a legacy charset would garble every other line; as UTF-8 only the damage reads as U+FFFD. Legacy text
+     * stays far below the bar: GBK, Big5, Shift_JIS and Thai samples had 2 or more bad bytes per valid sequence.
+     */
+    private fun isDamagedUtf8(bytes: ByteArray, offset: Int, length: Int): Boolean {
+        var valid = 0
+        var damaged = 0
+        var i = offset
+        val end = offset + length
+        while (i < end) {
+            val lead = bytes[i].toInt() and 0xFF
+            val trailing = when (lead) {
+                in 0xC2..0xDF -> 1
+                in 0xE0..0xEF -> 2
+                in 0xF0..0xF4 -> 3
+                else -> 0
+            }
+            when {
+                lead <= 0x7F -> i++
+                trailing > 0 && i + trailing < end && (1..trailing).all { (bytes[i + it].toInt() and 0xC0) == 0x80 } -> {
+                    valid++
+                    i += trailing + 1
+                }
+                else -> {
+                    damaged++
+                    i++
+                }
+            }
+        }
+        return valid >= MIN_UTF8_SEQUENCES && valid >= damaged * UTF8_SEQUENCES_PER_DAMAGED_BYTE
     }
 
     /** Where hint-less detection settled; Spec 136's corpus matrix records it per row, to say where a failing row died. */

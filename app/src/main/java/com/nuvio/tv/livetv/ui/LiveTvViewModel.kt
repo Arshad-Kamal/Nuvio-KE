@@ -3,19 +3,31 @@ package com.nuvio.tv.livetv.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.core.player.AspectMode
 import com.nuvio.tv.core.player.ScreensaverController
+import com.nuvio.tv.core.player.SleepPlay
+import com.nuvio.tv.core.player.SleepTarget
+import com.nuvio.tv.core.player.SleepTimer
+import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.livetv.data.ChannelRepository
 import com.nuvio.tv.livetv.data.GuideCandidate
 import com.nuvio.tv.livetv.data.GuideCandidates
 import com.nuvio.tv.livetv.data.GuideRepository
 import com.nuvio.tv.livetv.data.GuideShift
 import com.nuvio.tv.livetv.data.HiddenChannelStore
+import com.nuvio.tv.livetv.data.LiveAspectStore
+import com.nuvio.tv.livetv.data.LiveChannelLimit
+import com.nuvio.tv.livetv.data.LiveReminder
+import com.nuvio.tv.livetv.data.LiveReminderId
+import com.nuvio.tv.livetv.data.LiveReminders
 import com.nuvio.tv.livetv.data.LiveTvUserState
 import com.nuvio.tv.livetv.data.LiveTvUserStore
+import com.nuvio.tv.livetv.data.ProfileLiveChannelsStore
 import com.nuvio.tv.livetv.data.localDayStartMs
 import com.nuvio.tv.livetv.model.Channel
 import com.nuvio.tv.livetv.model.EpgOverride
 import com.nuvio.tv.livetv.model.EpgRef
+import com.nuvio.tv.livetv.parse.EpgProgramme
 import com.nuvio.tv.livetv.parse.EpgSnapshot
 import com.nuvio.tv.livetv.player.LivePlayer
 import com.nuvio.tv.livetv.player.LiveTuneState
@@ -31,7 +43,9 @@ import com.nuvio.tv.livetv.ui.search.LiveChannelSearchIndex
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,11 +59,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,7 +97,11 @@ data class LiveTvUiState(
     /** [rows] laid out for the grid; null in [LiveTvView.LIST] (no layout work there). */
     val guide: GuideRows? = null,
     /** Live search while open (Spec 111): [rows] and [guide] are then its results, not [filter]'s. */
-    val search: LiveSearch? = null
+    val search: LiveSearch? = null,
+    /** The profile has a channel limit (Spec 220 D10): what changes Live TV for the whole home is not offered. */
+    val limited: Boolean = false,
+    /** A [limited] profile with nothing to show: no channel, favorite or recent (Spec 220 stage A5). */
+    val nothingAllowed: Boolean = false
 )
 
 /**
@@ -119,6 +140,9 @@ data class LiveGuidePanel(
     val loading: Boolean = false
 )
 
+/** The channel the sleep timer stopped, and when (wall clock; Spec 222 X3-01). */
+data class LiveSleepStop(val channel: Channel, val atMs: Long)
+
 /**
  * The Live TV screen's state (Spec 34 L7a): loads the stores, refreshes stale sources off the UI
  * path on open (D14), and derives the rows. Enrichment reruns only when channels, source ids, metadata
@@ -137,18 +161,30 @@ data class LiveGuidePanel(
  * Live search (Spec 111: [openSearch], [setSearchQuery], [closeSearch]) swaps the rows for its results
  * while open; the profile's Preview on focus ([previewOnFocus], D10) off stops only the resting tune
  * (D13: the open's first rest still tunes, and return and resume still play the focused row).
+ * A profile's channel limit (Spec 220 D10, [channelLimit]) is applied in the lineup, which everything shown
+ * comes from, and once more at each tune ([permitted]); a channel that leaves it while playing stops.
+ * A later programme can be given a reminder ([toggleReminder], Spec 225 D4), which follows the guide while the
+ * screen shows; the reminder card's Watch asks for its channel through [LiveReminderLink] ([openAsked]).
+ * The sleep timer (Spec 222 X3-01, [sleepTimer]) stops the channel: none starts by itself after that ([sleepStopped]).
+ * A channel's picture shape in full screen ([aspects], [setAspect], Spec 225 D5) is one for the whole TV.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LiveTvViewModel internal constructor(
     private val sourceManager: LiveSourceManager,
     private val channelRepository: ChannelRepository,
     private val guideRepository: GuideRepository,
-    metadataRepository: IptvMetadataRepository,
+    private val metadataRepository: IptvMetadataRepository,
     private val hiddenStore: HiddenChannelStore,
     private val health: StreamHealthStore,
     private val userStore: LiveTvUserStore,
     private val screensaver: ScreensaverController,
     val player: LivePlayer,
+    profileManager: ProfileManager,
+    channelsStore: ProfileLiveChannelsStore,
+    private val reminderLink: LiveReminderLink,
+    private val aspectStore: LiveAspectStore,
+    val sleepTimer: SleepTimer,
     private val derive: CoroutineDispatcher
 ) : ViewModel() {
 
@@ -162,10 +198,15 @@ class LiveTvViewModel internal constructor(
         health: StreamHealthStore,
         userStore: LiveTvUserStore,
         screensaver: ScreensaverController,
-        player: LivePlayer
+        player: LivePlayer,
+        profileManager: ProfileManager,
+        channelsStore: ProfileLiveChannelsStore,
+        reminderLink: LiveReminderLink,
+        aspectStore: LiveAspectStore,
+        sleepTimer: SleepTimer
     ) : this(
         sourceManager, channelRepository, guideRepository, metadataRepository, hiddenStore, health, userStore,
-        screensaver, player, Dispatchers.Default
+        screensaver, player, profileManager, channelsStore, reminderLink, aspectStore, sleepTimer, Dispatchers.Default
     )
 
     // The channel side of the stores is read: rows may show (Spec 115 I2). False again after an unload (Spec 146).
@@ -176,6 +217,9 @@ class LiveTvViewModel internal constructor(
 
     // The screen is started (between its LifecycleStartEffect's start and stop): a read after an unload waits for it.
     private val shown = MutableStateFlow(false)
+
+    // Counts screen starts: each owes one stale refresh, asked for or not while an earlier one still runs.
+    private val visits = MutableStateFlow(0)
 
     // WhileSubscribed, plus the held values let go once the stores unload (Spec 146): they reach the channels.
     private val whileSubscribedUntilUnload = whileSubscribedResetOn(STOP_TIMEOUT_MS, sourceManager.unloads)
@@ -205,6 +249,25 @@ class LiveTvViewModel internal constructor(
     // would. Any tune (rest, OK, zap, resume) settles it.
     private var openTuneOwed = true
 
+    private val _sleepStopped = MutableStateFlow<LiveSleepStop?>(null)
+
+    /** Set while Live TV rests after the sleep timer, also across leaving and coming back; any channel press ends it. */
+    val sleepStopped: StateFlow<LiveSleepStop?> = _sleepStopped
+
+    /** Live TV as the sleep timer sees it. */
+    val sleepTarget: SleepTarget = object : SleepTarget {
+        // An unavailable channel can come back by itself.
+        override fun sleepPlay() =
+            if (player.state.value is LiveTuneState.Idle) SleepPlay.Nothing else SleepPlay.MustStop
+
+        override fun sleepStop() {
+            val channel = player.state.value.channel ?: return
+            _sleepStopped.value = LiveSleepStop(channel, System.currentTimeMillis())
+            previewJob?.cancel()
+            player.stop()
+        }
+    }
+
     // The channel tuned before the current one (held Back in full screen; the zap banner's "HOLD BACK Last channel"); in memory (L8-D7).
     private val _previousKey = MutableStateFlow<String?>(null)
     val previousKey: StateFlow<String?> = _previousKey
@@ -214,6 +277,21 @@ class LiveTvViewModel internal constructor(
         .map { list -> list.map { it.id } to GuideShift.headerShifts(list.associate { it.id to it.playlistAttrs }) }
         .distinctUntilChanged()
     private val guideCountries = sourceManager.sources.map(LiveTvModel::guideCountries).distinctUntilChanged()
+
+    // The profile this ViewModel opened under; null while loading. It never serves another one.
+    private val openedProfileId: StateFlow<Int?> = profileManager.storedActiveProfileId.filterNotNull().take(1)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * The profile's channel limit (Spec 220 D10); null while it loads and while another profile is active: then
+     * there is no lineup and nothing tunes. Eager, so a gate asked while the screen is away has today's answer.
+     */
+    private val channelLimit: StateFlow<LiveChannelLimit?> =
+        combine(openedProfileId, profileManager.storedActiveProfileId) { opened, active -> opened?.takeIf { it == active } }
+            .distinctUntilChanged()
+            .flatMapLatest { id -> if (id == null) flowOf(null) else channelsStore.limitFor(id) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     private data class SourceKinds(val hasChannels: Boolean, val hasGuides: Boolean)
 
     // A playlist or `tv` addon exists (else the empty state); a guide source exists (else no loading line, D5).
@@ -228,16 +306,16 @@ class LiveTvViewModel internal constructor(
      * Null until the channel stores have loaded and the first lineup is derived from them, so the
      * screen never shows an empty list on open; the guides may still be reading ([refs]). Keyed on
      * source ids and header shifts only: a source's status writes during refresh do not rerun
-     * enrichment. Shared: rows and matching both read it.
+     * enrichment. Shared: rows and matching both read it. Null too without a [channelLimit].
      */
     private val lineup: StateFlow<Lineup?> = combine(
         loaded,
         channelRepository.channels,
         sourceFacts,
-        metadataRepository.metadata,
-        hiddenStore.keys
-    ) { loaded, all, (ids, shifts), meta, hidden ->
-        if (loaded) LiveTvModel.lineup(all, ids, meta, hidden, shifts) else null
+        combine(metadataRepository.metadata, hiddenStore.keys, ::Pair),
+        channelLimit
+    ) { loaded, all, (ids, shifts), (meta, hidden), limit ->
+        if (loaded && limit != null) LiveTvModel.lineup(all, ids, meta, hidden, shifts, limit) else null
     }
         .flowOn(derive)
         .stateIn(viewModelScope, whileSubscribedUntilUnload, null)
@@ -259,6 +337,18 @@ class LiveTvViewModel internal constructor(
         .map { it?.previewOnFocus ?: true }
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+    private val reminders: StateFlow<List<LiveReminder>> = openedProfileId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else userStore.remindersFor(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** The programmes with a reminder (Spec 225 D4): their bells and the OK hint. */
+    val reminderIds: StateFlow<Set<LiveReminderId>> = reminders
+        .map { list -> list.mapTo(HashSet()) { it.id } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** The channel a reminder card's Watch asked for, until [openAsked]. */
+    val reminderAsked: StateFlow<LiveReminderLink.Ask?> = reminderLink.asked
+
     /** Each source's name by id: a lost row's "<source> no longer lists it" (L8-D4). */
     val sourceNames: StateFlow<Map<String, String>> = sourceManager.sources
         .map { list -> list.associate { it.id to it.name } }
@@ -276,7 +366,7 @@ class LiveTvViewModel internal constructor(
         .stateIn(viewModelScope, whileSubscribedUntilUnload, null)
 
     private fun userLists(lineup: Lineup, user: LiveTvUserState, recents: List<String>? = null): UserLists =
-        LiveTvModel.userLists(lineup, user.favorites, recents ?: user.recentKeys)
+        LiveTvModel.userLists(lineup, user.favorites, recents ?: user.recentKeys, user.favoritesOrdered)
 
     /**
      * Null until the cached guides are read and the first lineup is matched against them (Spec 115 I2):
@@ -354,9 +444,13 @@ class LiveTvViewModel internal constructor(
         if (hits.isEmpty()) return LiveSearch(result.query, emptyList(), pending = true, total = total)
         val listed = lineup.channels.associateBy { it.key }
         val still = hits.mapNotNull { listed[it.item.key] }
-        val kept = LiveChannelSearch.search(still, result.query, { LiveChannelSearch.prepare(it.shownName) }) {
-            lineup.numbers[it.key]
-        }
+        val kept = LiveChannelSearch.search(
+            still,
+            result.query,
+            name = { LiveChannelSearch.prepare(it.shownName) },
+            native = { LiveChannelSearch.prepareNative(it.altNames) },
+            number = { lineup.numbers[it.key] }
+        )
         return LiveSearch(result.query, kept, pending = true, total = total)
     }
 
@@ -428,7 +522,10 @@ class LiveTvViewModel internal constructor(
                     pickers = pickers,
                     categoryLabels = lineup.categoryLabels,
                     view = view,
-                    search = liveSearch
+                    search = liveSearch,
+                    limited = lineup.limit.limited,
+                    nothingAllowed = lineup.limit.limited && lineup.channels.isEmpty() &&
+                        lists.favorites.isEmpty() && lists.recents.isEmpty()
                 ),
                 LiveRows.Base(
                     ShownChannels(channels), lineup.numbers, matched, guides, lists.favoriteKeys,
@@ -517,6 +614,7 @@ class LiveTvViewModel internal constructor(
             LiveSchedule(
                 openId = open.id,
                 row = LiveTvModel.rows(listOf(channel), lineup.numbers, refs, guides, nowMs).single(),
+                guideId = ref.epgSourceId,
                 guideName = names[ref.epgSourceId],
                 today = LiveTvSchedule.day(programmes, nowMs, zone, 0),
                 tomorrow = LiveTvSchedule.day(programmes, nowMs, zone, 1),
@@ -526,15 +624,22 @@ class LiveTvViewModel internal constructor(
     }.flowOn(derive)
         .stateIn(viewModelScope, whileSubscribedUntilUnload, null)
 
+    // No replay, as [packAddedEvents]: only a screen showing now has a full screen to leave.
+    private val channelTakenEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    /** The playing channel's key when it left a limited profile's lineup and was stopped: full screen returns to the list. */
+    val channelTaken: Flow<String> = channelTakenEvents
+
     init {
         // The one loader: reads the channel side, then the guides ([loaded], [guidesRead]), then refreshes
-        // stale sources until one refresh completes. Spec 146: each unload (a movie started) restarts it,
-        // cancelling a read or refresh in progress; every read after the first waits for the screen to
+        // stale sources on each screen start (Spec 220 L13-01: this ViewModel outlives the screen). A pass
+        // ends after the source it is on once the screen leaves, and none begins while it is away; a start during
+        // a pass owes one more after it. Spec 146: each unload (a movie started; refused while a pass runs)
+        // restarts the loader, cancelling a read in progress; every read after the first waits for the screen to
         // show (never during the movie), then resumes the preview once the guide matches are back.
         viewModelScope.launch {
             hiddenStore.load()
             var started = false
-            var refreshOwed = true
             sourceManager.unloads.collectLatest {
                 loaded.value = false
                 guidesRead.value = false
@@ -550,19 +655,63 @@ class LiveTvViewModel internal constructor(
                     refs.first { it != null }
                     if (shown.value) tuneFocused()
                 }
-                if (refreshOwed) {
-                    sourceManager.refreshStale()
-                    refreshOwed = false
-                }
+                visits.collect { if (shown.value) sourceManager.refreshStale(mayContinue = { shown.value }) }
             }
         }
+        viewModelScope.launch { aspectStore.load() }
         // Zapping reads the cooling records before any tune here has loaded them.
         viewModelScope.launch { health.load() }
         viewModelScope.launch {
             player.state
                 .map { it is LiveTuneState.Tuning || it is LiveTuneState.Playing }
                 .distinctUntilChanged()
-                .collect(screensaver::setPlaybackActive)
+                .collectLatest { on ->
+                    screensaver.setPlaybackActive(on)
+                    // The flag is one for all players: a film left for a channel (a reminder's Watch) clears it when
+                    // its screen has faded out, after the channel started. Taken back while this one plays.
+                    if (on) screensaver.playbackActive.collect { if (!it) screensaver.setPlaybackActive(true) }
+                }
+        }
+        viewModelScope.launch {
+            player.state
+                .map { s -> s.channel?.key?.takeIf { s is LiveTuneState.Tuning || s is LiveTuneState.Playing } }
+                .distinctUntilChanged()
+                .collect { reminderLink.setPlaying(this@LiveTvViewModel, it) }
+        }
+        // Spec 225 stage D2: "If the guide moves the programme, the reminder moves with it".
+        viewModelScope.launch {
+            shown.collectLatest { on ->
+                if (!on) return@collectLatest
+                combine(lineup, refs, guideRepository.guides, reminders, ::movedReminders).flowOn(derive).collect { moved ->
+                    val id = openedProfileId.value
+                    if (moved.isNotEmpty() && id != null) userStore.moveReminders(id, moved)
+                }
+            }
+        }
+        // Spec 220 D10: a limited profile's player never keeps a channel its lineup does not hold (a lost one counts
+        // as held), whatever its state, so a wait or a quiet re-tune ends too.
+        viewModelScope.launch {
+            shown.collectLatest { on ->
+                if (!on) return@collectLatest
+                combine(lineup, player.state.map { it.channel?.key }.distinctUntilChanged(), ::Pair).collect { (lineup, key) ->
+                    if (lineup != null && lineup.limit.limited && key != null && lineup.channel(key) == null) {
+                        previewJob?.cancel()
+                        player.stop()
+                        channelTakenEvents.tryEmit(key)
+                    }
+                }
+            }
+        }
+        // Another profile became active: this one's channel stops, wherever the app shows.
+        viewModelScope.launch {
+            combine(openedProfileId, profileManager.storedActiveProfileId) { opened, active -> opened != null && active != opened }
+                .distinctUntilChanged()
+                .collect { other ->
+                    if (other) {
+                        previewJob?.cancel()
+                        player.stop()
+                    }
+                }
         }
         // Q1 (L8-D3): open on the saved filter (else Favorites when one is listed, else All),
         // focus on the last-watched channel. The rows wait for this (filter null = loading).
@@ -644,7 +793,7 @@ class LiveTvViewModel internal constructor(
     fun onRowFocused(channel: Channel) {
         _focusedKey.value = channel.key
         previewJob?.cancel()
-        if (isTunedTo(channel) || channel.lost) return
+        if (isTunedTo(channel) || channel.lost || _sleepStopped.value != null) return
         previewJob = viewModelScope.launch {
             delay(PREVIEW_REST_MS)
             // The loader's resume may have tuned it meanwhile (Spec 146). The setting is read when the rest
@@ -655,11 +804,12 @@ class LiveTvViewModel internal constructor(
 
     /**
      * OK on a row, Next channel, a zap: tune at once (no rest). False for a lost channel (L8-D4) or a
-     * removed source's (Spec 147 F27), so no full screen, banner or schedule opens on nothing.
+     * removed source's (Spec 147 F27) or one the profile may not see ([permitted]), so no full screen, banner or
+     * schedule opens on nothing.
      */
     fun tuneNow(channel: Channel): Boolean {
         // Before focus moves: Back to a lost last channel must leave focus on the tuned one.
-        if (channel.lost || sourceGone(channel)) return false
+        if (channel.lost || sourceGone(channel) || permitted(channel) == null) return false
         _focusedKey.value = channel.key
         previewJob?.cancel()
         if (!isTunedTo(channel)) tune(channel)
@@ -681,7 +831,7 @@ class LiveTvViewModel internal constructor(
         val now = System.currentTimeMillis()
         val records = health.records.value
         val target = LiveTvModel.zapRow(uiState.value.rows, from, step) {
-            it.lost || sourceGone(it) || StreamHealth.allCooling(it.streams, records, now)
+            it.lost || sourceGone(it) || permitted(it) == null || StreamHealth.allCooling(it.streams, records, now)
         }?.channel ?: return null
         if (!inRun && !tuneNow(target)) return null
         if (!atRest) return target.key
@@ -714,8 +864,25 @@ class LiveTvViewModel internal constructor(
         return tuneNow(channel)
     }
 
-    /** A listable or lost channel by key (the banner's last channel); null before the first lineup. */
-    fun channel(key: String): Channel? = lineup.value?.channel(key)
+    /**
+     * A listable or lost channel by key (the banner's last channel); null before the first lineup, and while the
+     * held one (its sharing stops with the screen) was made under another limit than today's.
+     */
+    fun channel(key: String): Channel? = lineup.value?.takeIf { it.limit == channelLimit.value }?.channel(key)
+
+    /**
+     * The second gate (Spec 220 D10), asked by everything that plays: [channel] as the lineup holds it, null when a
+     * limited profile's does not or the limit is not known. A profile without a limit is never refused here.
+     */
+    private fun permitted(channel: Channel): Channel? {
+        val limit = channelLimit.value ?: return null
+        return if (limit.limited) channel(channel.key) else channel
+    }
+
+    private fun tunedPermitted(): Boolean = player.state.value.channel?.let { permitted(it) != null } ?: true
+
+    /** Changing Live TV for the whole home (sources, hidden channels, guide choices, picture shapes): not for a limited profile, nor while the limit loads. */
+    private val mayChangeHome: Boolean get() = channelLimit.value?.limited == false
 
     /**
      * Every tune goes through here: a different channel makes the current one the last channel. The
@@ -726,9 +893,11 @@ class LiveTvViewModel internal constructor(
         // (their sharing stopped while the screen was away); the source list is always current. No tune, so
         // no Unavailable pane for a channel the user just removed ([LiveSourceManager.streamsFor] refuses it too).
         if (sourceGone(channel)) return
+        val listed = permitted(channel) ?: return
         openTuneOwed = false
+        _sleepStopped.value = null
         player.state.value.channel?.key?.takeIf { it != channel.key }?.let { _previousKey.value = it }
-        player.tune(LiveTvModel.withGuideLogo(channel, refs.value?.get(channel.key), guideRepository.guides.value))
+        player.tune(LiveTvModel.withGuideLogo(listed, refs.value?.get(channel.key), guideRepository.guides.value))
     }
 
     private fun sourceGone(channel: Channel) = sourceManager.sources.value.none { it.id == channel.sourceId }
@@ -763,8 +932,17 @@ class LiveTvViewModel internal constructor(
         // Retry is the playing channel's: a zap run's banner channel goes back to it, untuned (Spec 161 D1).
         if (zapRunLive()) player.state.value.channel?.key?.let { _focusedKey.value = it }
         previewJob?.cancel()
-        player.retry()
+        if (tunedPermitted()) player.retry()
     }
+
+    /** Play on the sleep timer's box: its channel again, or no box when it is gone or not allowed any more. */
+    fun playAfterSleep() {
+        val stopped = _sleepStopped.value ?: return
+        if (channel(stopped.channel.key)?.let(::tuneNow) != true) _sleepStopped.value = null
+    }
+
+    /** The sleep timer's card was answered: that key never reached the activity, whose dim overlay it wakes. */
+    fun onSleepCardAnswered() = screensaver.notifyWake()
 
     /** The filter selected now; [LiveTvUiState.filter] follows once its rows are derived. */
     val selectedFilter: LiveTvFilter get() = filter.value ?: LiveTvFilter.initial
@@ -775,26 +953,34 @@ class LiveTvViewModel internal constructor(
     /** The screen left view (another tab, app in background): no sound from an unseen preview. */
     fun stopPreview() {
         shown.value = false
+        sleepTimer.detach(sleepTarget)
+        // Left before it could open: it must not open at a later visit.
+        reminderLink.take()
         previewJob?.cancel()
         player.stop()
     }
 
     /**
-     * The screen is back: the focused channel plays again ([stopPreview] left the player idle). After an
-     * unload (Spec 146) the init loader reads the stores again first, then resumes it.
+     * The screen is back: the focused channel plays again ([stopPreview] left the player idle) and the init
+     * loader refreshes what is stale. After an unload (Spec 146) it reads the stores again first, then resumes.
      */
     fun resumePreview() {
         shown.value = true
+        sleepTimer.attach(sleepTarget)
+        visits.update { it + 1 }
         tuneFocused()
     }
 
     private fun tuneFocused() {
+        // A reminder's channel is about to tune: not two in a row.
+        if (reminderLink.asked.value != null) return
+        if (_sleepStopped.value != null) return
         val key = _focusedKey.value ?: return
         if (player.state.value !is LiveTuneState.Idle) return
         // Before the first tune the key may still be the seeded last-watched channel, which the opening filter
         // need not list (left while loading, D14): only a row the screen shows tunes then.
         if (openTuneOwed && uiState.value.rows.indexOfKey(key) < 0) return
-        val channel = lineup.value?.channel(key)?.takeUnless { it.lost } ?: return
+        val channel = channel(key)?.takeUnless { it.lost } ?: return
         tune(channel)
     }
 
@@ -848,6 +1034,7 @@ class LiveTvViewModel internal constructor(
 
     /** Choose guide (D16): [ref] for channel [key], null = No guide; wins over matching and survives refreshes. */
     fun chooseGuide(key: String, ref: EpgRef?) {
+        if (!mayChangeHome) return
         viewModelScope.launch {
             try {
                 channelRepository.setOverride(key, EpgOverride(ref))
@@ -858,18 +1045,85 @@ class LiveTvViewModel internal constructor(
         }
     }
 
+    /** The picture shape chosen for a channel, by key (Spec 225 D5); one without shows as [AspectMode.ORIGINAL]. */
+    val aspects: StateFlow<Map<String, AspectMode>> get() = aspectStore.modes
+
+    /** Aspect ratio (Spec 225 D5): channel [key] is shown as [mode] from now on; not saved = it stays as it was. */
+    fun setAspect(key: String, mode: AspectMode) {
+        if (!mayChangeHome) return
+        viewModelScope.launch { aspectStore.set(key, mode) }
+    }
+
     /** The side panel's "Stream n of m": the next stream of the tuned channel (D16). */
     fun nextStream() {
-        player.nextStream()
+        if (tunedPermitted()) player.nextStream()
     }
 
     /** The side panel's first row (D16, L8-D5): adds channel [key] to Favorites or removes it. */
     fun toggleFavorite(key: String) {
-        viewModelScope.launch { userStore.toggleFavorite(key) }
+        viewModelScope.launch { userStore.toggleFavorite(key, listed.value?.second?.favorites?.map { it.key }) }
+    }
+
+    /** Saves the Favorites list in the order [shown] (Spec 225 D2); false when it could not be written. */
+    suspend fun saveFavoritesOrder(shown: List<String>): Boolean =
+        // Its own scope: leaving the screen right after the drop must not lose it.
+        viewModelScope.async { userStore.setFavoritesOrder(shown) }.await()
+
+    private fun movedReminders(
+        lineup: Lineup?,
+        refs: Map<String, EpgRef>?,
+        guides: Map<String, EpgSnapshot>,
+        reminders: List<LiveReminder>
+    ): Map<LiveReminderId, LiveReminder> {
+        if (lineup == null || refs == null || reminders.isEmpty()) return emptyMap()
+        val keys = reminders.mapTo(HashSet()) { it.key }
+        val channels = lineup.channels.filter { it.key in keys }.associateBy { it.key }
+        return LiveReminders.moved(reminders, System.currentTimeMillis(), ZoneId.systemDefault()) { key ->
+            channels[key]?.let { LiveTvGuideGrid.programmes(it, refs, guides) }
+        }
+    }
+
+    /**
+     * OK on a later [programme] of channel [key] (Spec 225 D4): sets its reminder or removes it; true only when it
+     * is now set. Nothing for one that has started since it was drawn.
+     */
+    suspend fun toggleReminder(key: String, programme: EpgProgramme): Boolean {
+        val profileId = openedProfileId.value ?: return false
+        val lineup = lineup.value ?: return false
+        val channel = channel(key) ?: return false
+        val nowMs = System.currentTimeMillis()
+        if (programme.startMs <= nowMs) return false
+        val reminder = LiveReminder(
+            key = key,
+            sourceId = channel.sourceId,
+            startMs = programme.startMs,
+            stopMs = programme.stopMs,
+            title = programme.title,
+            name = channel.shownName,
+            number = lineup.numbers[key].orEmpty(),
+            categories = lineup.tags[key]
+                ?.let { LiveTvModel.tickCategories(channel, it, metaLoaded = metadataRepository.metadata.value != null) }
+                .orEmpty()
+        )
+        // Its own scope: leaving the screen right after OK must not lose it.
+        return viewModelScope.async { userStore.toggleReminder(profileId, reminder, nowMs) }.await()
+    }
+
+    /**
+     * Tunes the channel a reminder card's Watch asked for ([reminderAsked]), through the same gate as any OK; true =
+     * show it in full screen. False when there is none for this profile or it cannot be watched: the focused row
+     * plays instead, which waited for this ([tuneFocused]).
+     */
+    fun openAsked(): Boolean {
+        val asked = reminderLink.take() ?: return false
+        val opened = asked.profileId == openedProfileId.value && channel(asked.key)?.let(::tuneNow) == true
+        if (!opened && shown.value) tuneFocused()
+        return opened
     }
 
     /** Hide channel (D16): gone from every filter; unhidden from Sources (L7e). */
     fun hideChannel(key: String) {
+        if (!mayChangeHome) return
         viewModelScope.launch { hiddenStore.setHidden(key, true) }
     }
 
@@ -905,7 +1159,7 @@ class LiveTvViewModel internal constructor(
      * a failure keeps the empty state with its reason. A second press while it runs does nothing.
      */
     fun addPack() {
-        if (_packOffer.value.adding) return
+        if (!mayChangeHome || _packOffer.value.adding) return
         _packOffer.update { it.copy(adding = true, error = null) }
         viewModelScope.launch {
             try {
@@ -921,6 +1175,7 @@ class LiveTvViewModel internal constructor(
 
     /** The empty state's primary action (Q7): the broadcaster preset (its guides are a Sources suggestion, Spec 49 D27 F5). */
     fun addBroadcasters() {
+        if (!mayChangeHome) return
         viewModelScope.launch {
             sourceManager.addBroadcasters()
             sourceManager.refreshStale()
@@ -928,7 +1183,9 @@ class LiveTvViewModel internal constructor(
     }
 
     override fun onCleared() {
+        sleepTimer.leave(sleepTarget)
         screensaver.setPlaybackActive(false)
+        reminderLink.setPlaying(this, null)
         player.release()
     }
 

@@ -64,7 +64,7 @@ class CatalogRepositoryRatingCapTest {
             healthStore = mockk(relaxed = true),
             wireJson = wireJson,
             activeRatingCap = activeCap,
-            ratingFilter = CatalogRatingFilter(metaRepository),
+            ratingFilter = CatalogRatingFilter(metaRepository, NO_MDBLIST_AGE),
             contentFilter = noContentFilter()
         )
     }

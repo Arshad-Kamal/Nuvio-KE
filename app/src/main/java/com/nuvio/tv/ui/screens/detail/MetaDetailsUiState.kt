@@ -82,7 +82,9 @@ data class MetaDetailsUiState(
     /** Spec 64 D13: set instead of [meta] when the title is outside [ratingLimit]. */
     val ratingBlock: DetailRatingBlock? = null,
     /** Spec 117 P8: set instead of [meta] when the content filters hide the title or could not check it. */
-    val filterBlock: DetailFilterBlock? = null
+    val filterBlock: DetailFilterBlock? = null,
+    /** The content filters can still hide the title being loaded: from each load's start until they are read, and after that while they filter. */
+    val filterMayHide: Boolean = true
 )
 
 /** What the About sheet loads when it first opens (Spec 26g); [metaId] names the title it is for. */
@@ -129,6 +131,8 @@ sealed class MetaDetailsEvent {
     data object OnLifecyclePause : MetaDetailsEvent()
     data object OnLifecycleResume : MetaDetailsEvent()
     data object OnAboutOpened : MetaDetailsEvent()
+    /** The artwork panel (Spec 211) opened or closed: no trailer starts under it. */
+    data class OnArtworkPanel(val open: Boolean) : MetaDetailsEvent()
     /** OK on a cast member or studio under a rating limit (Spec 64 D12): the toast, no page. */
     data object OnRatingLimitedLink : MetaDetailsEvent()
 }

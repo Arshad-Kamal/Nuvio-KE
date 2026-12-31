@@ -129,6 +129,9 @@ class TrackSelectionResolverTest {
         val off = subtitleStep(RememberedSubtitleSelection.Disabled, listOf(track(0, "eng")))
         assertEquals(SubtitleStep.Disable(reapply = false), off)
         assertFalse(off.keepsPending)
+
+        // No tracks listed yet: the engine may still turn one on.
+        assertTrue(subtitleStep(RememberedSubtitleSelection.Disabled, emptyList()).keepsPending)
     }
 
     @Test

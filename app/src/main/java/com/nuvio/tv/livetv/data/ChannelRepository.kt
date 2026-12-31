@@ -50,16 +50,17 @@ class ChannelRepository internal constructor(
         this(File(context.filesDir, "livetv"), System::currentTimeMillis, Dispatchers.IO)
 
     private val cacheFile = JsonFile(File(dir, "channels.json"), ChannelCache.serializer())
-    private val overridesFile = JsonFile(
-        File(dir, "epg-overrides.json"),
-        MapSerializer(String.serializer(), EpgOverride.serializer())
-    )
-    private val learnedFile = JsonFile(
-        File(dir, "learned-provider-ids.json"),
-        MapSerializer(String.serializer(), ListSerializer(String.serializer()))
-    )
+    private val overridesFile = JsonFile(File(dir, "epg-overrides.json"), OVERRIDES)
+    private val learnedFile = JsonFile(File(dir, "learned-provider-ids.json"), LEARNED)
     private val mutex = Mutex()
     private var loaded = false
+
+    /**
+     * The loaded cache file still holds keys from 1.4.0 or older ([addressFreeKey]): the next save writes it
+     * even when nothing else changed. Never written by the load itself, where a full disk would fail every
+     * open. Guarded by [mutex].
+     */
+    private var cacheKeysOld = false
 
     /** What the cache holds; [channels] trails it after an unpublished save. Guarded by [mutex]. */
     private var current: List<Channel> = emptyList()
@@ -112,8 +113,11 @@ class ChannelRepository internal constructor(
             // A fresh listing carries no learned provider ids: [withLearned] restores them by key.
             val merged = withLearned(mergeSource(before, sourceId, LiveCompact.channels(fresh), nowMs()))
                 .let { if (it == before) before else it }
-            // Unchanged: the cache already holds it (every save writes before it publishes).
-            if (merged !== before) cacheFile.write(ChannelCache(channels = merged))
+            // Unchanged: the cache already holds it (every save writes before it publishes), old keys aside.
+            if (merged !== before || cacheKeysOld) {
+                cacheFile.write(ChannelCache(channels = merged))
+                cacheKeysOld = false
+            }
             current = merged
             if (publish) publish(merged)
             if (merged !== before && (learned.isNotEmpty() || _overrides.value.isNotEmpty())) {
@@ -133,6 +137,7 @@ class ChannelRepository internal constructor(
             ensureLoaded()
             val (gone, kept) = current.partition { it.sourceId == sourceId }
             cacheFile.write(ChannelCache(channels = kept))
+            cacheKeysOld = false
             publish(kept)
             dropChannelState(gone)
         }
@@ -237,15 +242,25 @@ class ChannelRepository internal constructor(
 
     private fun ensureLoaded() {
         if (loaded) return
-        learned = learnedFile.read().orEmpty()
-        current = withLearned(LiveCompact.channels(cacheFile.read()?.channels.orEmpty()))
+        val hash = AddressHash()
+        learned = addressFreeKeys(learnedFile.read().orEmpty(), hash)
+        val cached = cacheFile.read()?.channels.orEmpty()
+        val converted = addressFreeChannels(cached, hash)
+        cacheKeysOld = converted !== cached
+        current = withLearned(LiveCompact.channels(converted))
         _channels.value = current
-        _overrides.value = overridesFile.read().orEmpty()
+        _overrides.value = addressFreeKeys(overridesFile.read().orEmpty(), hash)
         loaded = true
     }
 
     companion object {
         const val LOST_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+
+        /** The guide choices' file: channel key to override. */
+        internal val OVERRIDES = MapSerializer(String.serializer(), EpgOverride.serializer())
+
+        /** The learned provider ids' file: channel key to tokens. */
+        internal val LEARNED = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
 
         /** Channels a viewer can see: not lost. */
         fun visible(channels: List<Channel>): List<Channel> = channels.filter { it.lostAtMs == null }

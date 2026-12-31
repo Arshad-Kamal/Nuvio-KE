@@ -5,6 +5,7 @@ import com.nuvio.tv.data.local.ContinueWatchingSettingsDataStore
 import com.nuvio.tv.data.mdblist.MdbListHomeRows
 import io.mockk.coEvery
 import io.mockk.coVerify
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import io.mockk.every
 import io.mockk.mockk
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Spec 104 S2d: trackers refresh on app resume at most every 5 minutes, and on every profile switch; never on a timer. */
@@ -30,13 +33,20 @@ class TrackingSyncSchedulerTest {
         coEvery { refresh(any()) } answers {
             val held = if (firstArg<TrackingRefreshIntent>() == TrackingRefreshIntent.HELD_MARKS) ":held" else ""
             refreshed += "progress:${id.storageId}:${profileIdFlow.value}$held"
+            progressFailure?.let { throw it }
         }
     }
 
     private fun library(id: TrackingProviderId) = mockk<TrackingLibraryProvider> {
         every { providerId } returns id
-        coEvery { refresh(any()) } answers { refreshed += "library:${id.storageId}:${profileIdFlow.value}" }
+        coEvery { refresh(any()) } answers {
+            refreshed += "library:${id.storageId}:${profileIdFlow.value}"
+            libraryFailure?.let { throw it }
+        }
     }
+
+    private var progressFailure: Exception? = null
+    private var libraryFailure: Exception? = null
 
     /** The trackers in use (D21); null = reading them fails. */
     private var inUse: Set<TrackingProviderId>? = setOf(TrackingProviderId.MDBLIST)
@@ -80,6 +90,26 @@ class TrackingSyncSchedulerTest {
         scheduler.onAppForeground()
         testScheduler.runCurrent()
         assertEquals(4, refreshed.size)
+    }
+
+    @Test
+    fun `a run that could not reach a tracker is tried again on the next resume, any other failure is not`() = runTest {
+        val scheduler = scheduler()
+        suspend fun runsOnResume(): Boolean {
+            refreshed.clear()
+            scheduler.onAppForeground()
+            testScheduler.runCurrent()
+            return refreshed.isNotEmpty()
+        }
+        progressFailure = IOException("no network yet")
+        assertTrue(runsOnResume())
+        progressFailure = null
+        libraryFailure = IOException("still none")
+        assertTrue(runsOnResume())
+        libraryFailure = IllegalStateException("a bug, not the network")
+        assertTrue(runsOnResume())
+        libraryFailure = null
+        assertFalse(runsOnResume())
     }
 
     @Test

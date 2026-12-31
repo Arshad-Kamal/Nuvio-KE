@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.tv.material3.Text
+import com.nuvio.tv.ui.artwork.BackdropArt
 import com.nuvio.tv.ui.components.TrailerPlayer
 import com.nuvio.tv.ui.components.marquee.BACKDROP_FOCAL
 import com.nuvio.tv.ui.components.marquee.MarqueeBackdropImage
@@ -52,6 +53,7 @@ import com.nuvio.tv.ui.components.marquee.rememberMarqueeEnter
 import com.nuvio.tv.ui.components.marquee.titleTypeEyebrow
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import com.nuvio.tv.ui.util.localizedGenreLabel
 
 private const val TRAILER_CROSSFADE_MS = 480
@@ -72,10 +74,12 @@ internal data class HeroMediaState(
  * Full-bleed backdrop of the settled item, crossfading on change, with the hero media fading in
  * over it once its first frame renders, under `media.scrimLeft` + `media.scrimBottom`. The top
  * bar owns `media.scrimTop` on Home; pushed screens pass [drawTopScrim] for their top line.
+ * [pickedUrl]: the title's picked backdrop, drawn over [backdrop]'s own (Spec 211).
  */
 @Composable
 internal fun MarqueeBackdrop(
-    backdropUrl: String?,
+    backdrop: BackdropArt?,
+    pickedUrl: String?,
     media: () -> HeroMediaState,
     drawTopScrim: Boolean,
     onMediaEnded: () -> Unit
@@ -90,13 +94,14 @@ internal fun MarqueeBackdrop(
         label = "heroMediaAlpha"
     )
     // Seeds this hero on return; the Detail hand-off is written at click time (P32).
-    LaunchedEffect(backdropUrl) {
-        if (!backdropUrl.isNullOrBlank()) HeroBackdropState.lastDisplayedUrl = backdropUrl
+    LaunchedEffect(backdrop) {
+        if (backdrop != null) HeroBackdropState.lastDisplayed = backdrop
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         MarqueeBackdropImage(
-            url = backdropUrl,
+            url = backdrop?.url,
+            pickedUrl = pickedUrl,
             focal = BACKDROP_FOCAL,
             modifier = Modifier.fillMaxSize(),
             alpha = { 1f - mediaAlpha }
@@ -143,7 +148,7 @@ internal data class MarqueeHeroContent(
  * [Constraints.maxHeight] the description and credit are dropped (top never above y 80).
  * [titleStyle]: Search/Discover's results hero passes `stateTitle`. Search's compact hero (Spec 38
  * Q4 B) also passes its own [gap], [width], [descriptionWidth] and [eyebrowContext] (joined after the
- * eyebrow: the catalog it came from).
+ * eyebrow: the catalog it came from). [pickedLogo]: the title's picked logo, drawn over its own (Spec 211 D23).
  */
 @Composable
 internal fun MarqueeHeroBlock(
@@ -155,7 +160,8 @@ internal fun MarqueeHeroBlock(
     gap: Dp = NuvioTheme.marquee.home.heroGap,
     width: Dp = NuvioTheme.marquee.home.heroWidth,
     descriptionWidth: Dp = NuvioTheme.marquee.home.heroDescriptionWidth,
-    eyebrowContext: String? = null
+    eyebrowContext: String? = null,
+    pickedLogo: String? = null
 ) {
     val home = NuvioTheme.marquee.home
     val preview = content.preview
@@ -183,7 +189,8 @@ internal fun MarqueeHeroBlock(
                 logoHeight = home.heroLogoMaxHeight,
                 logoMaxWidth = home.heroLogoMaxWidth,
                 textStyle = titleStyle,
-                modifier = Modifier.staggered(1)
+                modifier = Modifier.staggered(1),
+                pickedLogo = pickedLogo
             )
             HeroMetaRow(preview = preview, showImdbRatings = showImdbRatings, modifier = Modifier.staggered(2))
             val premiereLine = preview.premiereLine?.takeIf { it.isNotBlank() }
@@ -206,7 +213,7 @@ internal fun MarqueeHeroBlock(
                     if (description != null) {
                         Text(
                             text = description,
-                            style = NuvioTheme.textStyles.bodyHome,
+                            style = NuvioTheme.textStyles.bodyHome.forContent(),
                             color = NuvioTheme.marquee.onImageBody,
                             maxLines = if (showCredit) 1 else 2,
                             overflow = TextOverflow.Ellipsis

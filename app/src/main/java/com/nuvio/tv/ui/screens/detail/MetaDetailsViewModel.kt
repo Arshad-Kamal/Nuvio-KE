@@ -17,6 +17,7 @@ import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.tmdb.TmdbDetailFacts
 import com.nuvio.tv.core.tmdb.TmdbMetadataService
 import com.nuvio.tv.core.tmdb.TmdbService
+import com.nuvio.tv.core.tmdb.metaLookupId
 import com.nuvio.tv.core.tmdb.withTmdbFacts
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
@@ -37,6 +38,7 @@ import com.nuvio.tv.domain.model.MetaTrailer
 import com.nuvio.tv.domain.model.NextToWatch
 import com.nuvio.tv.domain.model.TmdbSettings
 import com.nuvio.tv.domain.model.Video
+import com.nuvio.tv.domain.model.airedRule
 import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.model.playRequestVideoId
 import com.nuvio.tv.domain.repository.LibraryRepository
@@ -58,6 +60,7 @@ import com.nuvio.tv.data.wetrakr.WeTrakrHistoryNotRemovedException
 import com.nuvio.tv.data.simkl.SimklRemovalNeedsConfirmException
 import com.nuvio.tv.data.wetrakr.WeTrakrRemovalNeedsConfirmException
 import com.nuvio.tv.ui.screens.library.libraryTrackerListLabel
+import com.nuvio.tv.core.util.appLanguageContext
 import com.nuvio.tv.core.util.isUnreleased
 import java.io.IOException
 import java.time.LocalDate
@@ -82,8 +85,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import android.content.Context
-import android.content.res.Configuration
-import com.nuvio.tv.LocaleCache
 import com.nuvio.tv.R
 import com.nuvio.tv.ui.components.sources.lastPlayedIndex
 import com.nuvio.tv.ui.components.sources.toLastPlayed
@@ -95,6 +96,8 @@ import javax.inject.Inject
 
 private const val TAG = "MetaDetailsViewModel"
 private const val STREAM_PREFETCH_DEBOUNCE_MS = 300L
+/** Spec 190: the longest Detail waits for MDBList's age (the search rescue's budget, Spec 102 R8); then unknown, blocked. */
+private const val MDBLIST_AGE_BUDGET_MS = 6_000L
 
 // S4a-2: episode focus moves on every D-pad press while scrolling a season,
 // which is far faster than opening a details page, so this is deliberately
@@ -143,10 +146,12 @@ class MetaDetailsViewModel @Inject constructor(
     private val detailMdbListLists: DetailMdbListLists,
     private val detailWeTrakrLists: DetailWeTrakrLists,
     private val detailMdbListRatings: DetailMdbListRatings,
+    private val mdbListAgeTier: com.nuvio.tv.data.mdblist.MdbListAgeTier,
     private val screensaverController: ScreensaverController
 ) : ViewModel() {
-    private val itemId: String = savedStateHandle["itemId"] ?: ""
-    private val itemType: String = savedStateHandle["itemType"] ?: ""
+    /** The title as the route names it; its artwork picks go by these (Spec 211 P1). */
+    val itemId: String = savedStateHandle["itemId"] ?: ""
+    val itemType: String = savedStateHandle["itemType"] ?: ""
     private val preferredAddonBaseUrl: String? = savedStateHandle["addonBaseUrl"]
 
     private val _uiState = MutableStateFlow(MetaDetailsUiState())
@@ -168,15 +173,6 @@ class MetaDetailsViewModel @Inject constructor(
     // scrape. Every millisecond of debounce is a millisecond of head start given
     // up, so it is deliberately short. StreamPrefetchCache keeps at most one
     // prefetch in flight and drops the result if nothing consumes it.
-    private data class StreamPrefetchTarget(
-        val type: String,
-        val videoId: String,
-        val season: Int?,
-        val episode: Int?,
-        /** The meta id, for the binge-group cache the stream screen reads. */
-        val contentId: String?
-    )
-
     private var lastStreamPrefetchKey: String? = null
     private var streamPrefetchJob: Job? = null
 
@@ -239,30 +235,14 @@ class MetaDetailsViewModel @Inject constructor(
      * nt4: kick the stream prefetch as early as the play target is knowable -
      * at raw-meta time, before enrichment - so the prewarm has the maximum head
      * start to finish before the user presses. Mirrors the post-applyMeta
-     * observer's target selection exactly (movie -> playRequestVideoId; series ->
-     * the nextToWatch episode, or nothing when there is no next), so the key matches
+     * observer's target selection ([heroPrefetchTarget]), so the key matches
      * and the observer's later fire is a dedup no-op rather than a re-scrape.
      */
     private fun launchEarlyStreamPrefetch(rawMeta: Meta) {
         viewModelScope.launch {
-            val isSeries = rawMeta.videos.any { it.season != null }
-            val target: StreamPrefetchTarget? = if (isSeries) {
-                val ntw = computeNextToWatchFromStore(rawMeta)
-                // Fork (caught-up fix, A2): caught-up suppresses the hero
-                // source line entirely - no early scrape, no hero key. The
-                // Play button still targets the last episode; a press pays a
-                // normal scrape under the user's auto/manual selection mode.
-                // Without this gate the early path fires for the (non-null)
-                // replay target and the line flashes before the observer
-                // hides it.
-                if (ntw.isCaughtUp) {
-                    null
-                } else ntw.nextVideoId?.let {
-                    StreamPrefetchTarget(rawMeta.apiType, it, ntw.nextSeason, ntw.nextEpisode, rawMeta.id)
-                }
-            } else {
-                StreamPrefetchTarget(rawMeta.apiType, rawMeta.playRequestVideoId(), null, null, rawMeta.id)
-            }
+            val hasSeasons = rawMeta.videos.any { it.season != null }
+            val nextToWatch = if (hasSeasons) computeNextToWatchFromStore(rawMeta) else null
+            val target = heroPrefetchTarget(rawMeta, nextToWatch, hasSeasons)
             target?.let {
                 onStreamPrefetchTarget(it.type, it.videoId, it.season, it.episode, it.contentId, "details_hero_early")
             }
@@ -410,23 +390,7 @@ class MetaDetailsViewModel @Inject constructor(
     private val streamPrefetchObserver: Job = viewModelScope.launch {
         _uiState
             .map { state ->
-                val meta = state.meta
-                val ntw = state.nextToWatch
-                val nextId = ntw?.nextVideoId
-                when {
-                    meta == null -> null
-                    // Fork (caught-up fix, A2): checked BEFORE nextId - the
-                    // caught-up target is the non-null LAST episode, which
-                    // would otherwise match the branch below and key the hero
-                    // line to a replay the user did not ask to preview.
-                    ntw?.isCaughtUp == true -> null
-                    // Series: the hero button plays this exact video id.
-                    nextId != null -> StreamPrefetchTarget(meta.apiType, nextId, ntw.nextSeason, ntw.nextEpisode, meta.id)
-                    // Movie: the hero button requests the meta's default video
-                    // (behaviorHints.defaultVideoId, else the meta id itself).
-                    state.seasons.isEmpty() -> StreamPrefetchTarget(meta.apiType, meta.playRequestVideoId(), null, null, meta.id)
-                    else -> null
-                }
+                state.meta?.let { heroPrefetchTarget(it, state.nextToWatch, hasSeasons = state.seasons.isNotEmpty()) }
             }
             .distinctUntilChanged()
             .collectLatest { target ->
@@ -456,15 +420,9 @@ class MetaDetailsViewModel @Inject constructor(
             }
     }
 
+    /** Shown text in the app language (D10): the injected application context keeps the system one. */
     private val localizedContext: Context
-        get() {
-            val tag = LocaleCache.localeTag.takeIf { it != LocaleCache.UNSET && it.isNotEmpty() }
-                ?: return context
-            val locale = Locale.forLanguageTag(tag)
-            val config = Configuration(context.resources.configuration)
-            config.setLocale(locale)
-            return context.createConfigurationContext(config)
-        }
+        get() = context.appLanguageContext()
     val effectiveAutoplayEnabled = playerSettingsDataStore.playerSettings
         .map(StreamAutoPlayPolicy::isEffectivelyEnabled)
         .distinctUntilChanged()
@@ -494,9 +452,12 @@ class MetaDetailsViewModel @Inject constructor(
     private var trailerDelayMs = 7000L
     private var trailerAutoplayEnabled = false
     private var trailerHasPlayed = false
+    /** The Trailers tab's pending resolve; a dismiss or another pick ends it, so a closed trailer stays closed. */
+    private var sharedTrailerJob: Job? = null
     private var suppressSeasonAutoSwitch = false
 
     private var isPlayButtonFocused = false
+    private var artworkPanelOpen = false
     private var hideUnreleasedContent = false
 
     /** Content ID used for watch-progress and watched-items lookups.
@@ -556,6 +517,7 @@ class MetaDetailsViewModel @Inject constructor(
                             state.copy(trailerButtonEnabled = enabled)
                         }
                     }
+                    if (enabled) fetchTrailerUrlIfMissing()
                 }
         }
     }
@@ -609,7 +571,9 @@ class MetaDetailsViewModel @Inject constructor(
             trailerSettingsDataStore.settings.collectLatest { settings ->
                 trailerAutoplayEnabled = settings.enabled
                 trailerDelayMs = settings.delaySeconds * 1000L
-                if (!settings.enabled) {
+                if (settings.enabled) {
+                    fetchTrailerUrlIfMissing()
+                } else {
                     idleTimerJob?.cancel()
                 }
             }
@@ -623,6 +587,7 @@ class MetaDetailsViewModel @Inject constructor(
             MetaDetailsEvent.OnRetry -> loadMeta()
             MetaDetailsEvent.OnUserInteraction -> handleUserInteraction()
             MetaDetailsEvent.OnPlayButtonFocused -> handlePlayButtonFocused()
+            is MetaDetailsEvent.OnArtworkPanel -> handleArtworkPanel(event.open)
             MetaDetailsEvent.OnTrailerButtonClick -> handleTrailerButtonClick()
             MetaDetailsEvent.OnTrailerEnded -> handleTrailerEnded()
             is MetaDetailsEvent.OnSharedTrailerSelected -> handleSharedTrailerSelected(event.trailer)
@@ -952,7 +917,8 @@ class MetaDetailsViewModel @Inject constructor(
                     sharedTrailerErrorMessage = null,
                     selectedSharedTrailer = null,
                     ratingBlock = null,
-                    filterBlock = null
+                    filterBlock = null,
+                    filterMayHide = true
                 )
             }
             // Spec 64: read before any meta arrives, so applyLoadedMeta's gate and the screen's
@@ -960,8 +926,9 @@ class MetaDetailsViewModel @Inject constructor(
             val ratingLimit = activeRatingCap.currentLimit()
             _uiState.update { it.copy(ratingLimit = ratingLimit) }
             filterGate = openFilterGate()
+            _uiState.update { it.copy(filterMayHide = filterGate.mayHide) }
 
-            val metaLookupId = resolveMetaLookupId(itemId = itemId, itemType = itemType)
+            val metaLookupId = tmdbService.metaLookupId(itemId = itemId, itemType = itemType)
             // Update effective content ID as early as possible so watch-progress
             // observers use the canonical (usually IMDB) ID, not the navigation ID.
             if (metaLookupId != itemId) {
@@ -1013,7 +980,11 @@ class MetaDetailsViewModel @Inject constructor(
                 if (preferredMeta != null) {
                     applyLoadedMeta(preferredMeta)
                 } else {
-                    metaRepository.getMetaFromAllAddons(type = itemType, id = metaLookupId).collect { result ->
+                    metaRepository.getMetaFromAllAddons(
+                        type = itemType,
+                        id = metaLookupId,
+                        alreadyAskedBaseUrl = preferred
+                    ).collect { result ->
                         when (result) {
                             is NetworkResult.Success -> applyLoadedMeta(result.data)
                             is NetworkResult.Error -> {
@@ -1051,7 +1022,7 @@ class MetaDetailsViewModel @Inject constructor(
             type = type,
             rawType = itemType,
             name = enrichment.localizedTitle ?: enrichment.originalTitle
-                ?: context.getString(R.string.detail_tmdb_fallback_title, tmdbId),
+                ?: localizedContext.getString(R.string.detail_tmdb_fallback_title, tmdbId),
             poster = enrichment.poster,
             posterShape = com.nuvio.tv.domain.model.PosterShape.POSTER,
             background = enrichment.backdrop,
@@ -1086,27 +1057,10 @@ class MetaDetailsViewModel @Inject constructor(
         return true
     }
 
-    private suspend fun resolveMetaLookupId(itemId: String, itemType: String): String {
-        val raw = itemId.trim()
-        if (!raw.startsWith("tmdb:", ignoreCase = true)) return raw
-
-        val tmdbNumericId = raw
-            .substringAfter(':', missingDelimiterValue = "")
-            .substringBefore(':')
-            .toIntOrNull()
-            ?: return raw
-
-        // Use a short timeout so a blocked TMDB API doesn't stall the detail screen.
-        return kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-            tmdbService.tmdbToImdb(tmdbNumericId, itemType)
-        }
-            ?.takeIf { it.isNotBlank() }
-            ?: raw
-    }
-
     private fun buildMetaLoadErrorMessage(originalMessage: String?, lookupId: String): String {
-        val base = originalMessage ?: "Failed to load metadata"
-        return "$base\n\nID: $lookupId"
+        val text = localizedContext
+        val base = originalMessage ?: text.getString(R.string.error_meta_load_failed)
+        return text.getString(R.string.error_meta_load_with_id, base, lookupId)
     }
 
     /**
@@ -1197,9 +1151,18 @@ class MetaDetailsViewModel @Inject constructor(
         // anything starts for it (stream prefetch, rows, TMDB facts, trailer). INVARIANT: this
         // must stay the first step here; no test guards the order (no ViewModel harness). Sticky
         // for the load: a later meta emission cannot reopen a blocked title (fail closed, D1).
+        // Spec 190: a title its ratings cannot place waits (bounded, loading state up) for MDBList's age first.
         val ratingLimit = _uiState.value.ratingLimit
+        val mdbListTier = if (_uiState.value.ratingBlock == null && asksMdbListAge(meta, ratingLimit, fromTmdbFallback)) {
+            val askedAtMs = android.os.SystemClock.elapsedRealtime()
+            withTimeoutOrNull(MDBLIST_AGE_BUDGET_MS) { mdbListAgeTier.of(meta.id, meta.apiType) }
+                // The wait is MDBList's, not the addon's: kept out of MetaTiming, as the filter gate's below.
+                .also { metaLoadStartMs += android.os.SystemClock.elapsedRealtime() - askedAtMs }
+        } else {
+            null
+        }
         val block = _uiState.value.ratingBlock
-            ?: detailRatingBlock(meta, ratingLimit, fromTmdbFallback)
+            ?: detailRatingBlock(meta, ratingLimit, fromTmdbFallback, mdbListTier)
         if (block != null) {
             _uiState.update { it.copy(isLoading = false, meta = null, error = null, ratingBlock = block) }
             return
@@ -1644,8 +1607,8 @@ class MetaDetailsViewModel @Inject constructor(
             }
         }
 
-        val allEpisodes = meta.videos
-            .filter { it.season != null && it.episode != null }
+        val listedEpisodes = meta.videos.filter { it.season != null && it.episode != null }
+        val allEpisodes = listedEpisodes
             .filter { it.available != false }
             .sortedWith(compareBy({ it.season }, { it.episode }))
 
@@ -1716,8 +1679,10 @@ class MetaDetailsViewModel @Inject constructor(
         }
 
         return buildNextToWatchFromLatestProgress(
+            context = localizedContext,
             latestProgress = effectiveLatestProgress,
             episodes = episodePool,
+            isAired = listedEpisodes.airedRule(),
             fallbackProgressMap = progressMap,
             watchedEpisodes = watchedEpisodes,
             metaId = meta.id,
@@ -1753,167 +1718,6 @@ class MetaDetailsViewModel @Inject constructor(
         return computeNextToWatch(meta, progressMap, watchedEpisodes)
     }
 
-    private fun buildNextToWatchFromLatestProgress(
-        latestProgress: WatchProgress?,
-        episodes: List<Video>,
-        fallbackProgressMap: Map<Pair<Int, Int>, WatchProgress>,
-        watchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
-        metaId: String,
-        defaultEpisode: Video? = null,
-        isRewatchMode: Boolean = false
-    ): NextToWatch {
-        if (episodes.isEmpty()) {
-            return NextToWatch(
-                watchProgress = null,
-                isResume = false,
-                nextVideoId = metaId,
-                nextSeason = null,
-                nextEpisode = null,
-                displayText = localizedContext.getString(R.string.detail_btn_play)
-            )
-        }
-
-        if (latestProgress?.season != null && latestProgress.episode != null) {
-            val season = latestProgress.season
-            val episode = latestProgress.episode
-            val matchedIndex = episodes.indexOfFirst { it.season == season && it.episode == episode }
-
-            if (latestProgress.canResume()) {
-                val matchedEpisode = if (matchedIndex >= 0) episodes[matchedIndex] else null
-                return NextToWatch(
-                    watchProgress = latestProgress,
-                    isResume = true,
-                    nextVideoId = matchedEpisode?.id ?: latestProgress.videoId,
-                    nextSeason = season,
-                    nextEpisode = episode,
-                    displayText = localizedContext.getString(R.string.detail_btn_resume_episode, season, episode)
-                )
-            }
-
-            if (latestProgress.isCompleted() && matchedIndex >= 0) {
-                if (isRewatchMode) {
-                    // In rewatch mode, simply take the next episode regardless of watched state
-                    val next = episodes.getOrNull(matchedIndex + 1)
-                    if (next != null) {
-                        return NextToWatch(
-                            watchProgress = null,
-                            isResume = false,
-                            nextVideoId = next.id,
-                            nextSeason = next.season,
-                            nextEpisode = next.episode,
-                            displayText = localizedContext.getString(R.string.detail_btn_next_episode, next.season, next.episode)
-                        )
-                    }
-                } else {
-                    // Normal mode: skip already watched episodes
-                    val nextUnwatched = episodes.subList(matchedIndex + 1, episodes.size)
-                        .firstOrNull { candidate ->
-                            val s = candidate.season ?: return@firstOrNull true
-                            val e = candidate.episode ?: return@firstOrNull true
-                            !isEpisodeWatched(fallbackProgressMap, watchedEpisodes, s, e)
-                        }
-                    if (nextUnwatched != null) {
-                        return NextToWatch(
-                            watchProgress = null,
-                            isResume = false,
-                            nextVideoId = nextUnwatched.id,
-                            nextSeason = nextUnwatched.season,
-                            nextEpisode = nextUnwatched.episode,
-                            displayText = localizedContext.getString(R.string.detail_btn_next_episode, nextUnwatched.season, nextUnwatched.episode)
-                        )
-                    }
-                }
-            }
-        }
-
-        var resumeEpisode: Video? = null
-        var resumeProgress: WatchProgress? = null
-        var nextUnwatchedEpisode: Video? = null
-
-        for (episode in episodes) {
-            val season = episode.season ?: continue
-            val ep = episode.episode ?: continue
-            val progress = fallbackProgressMap[season to ep]
-
-            if (progress != null) {
-                if (progress.canResume()) {
-                    resumeEpisode = episode
-                    resumeProgress = progress
-                    break
-                } else if (progress.isCompleted()) {
-                    continue
-                }
-            }
-            // Check watchedEpisodes — covers both batch marks and episodes
-            // that haven't propagated to episodeProgressMap yet.
-            if (progress == null && (season to ep) in watchedEpisodes) {
-                continue
-            }
-            if (progress == null) {
-                if (nextUnwatchedEpisode == null) {
-                    nextUnwatchedEpisode = episode
-                }
-                if (resumeEpisode == null) {
-                    break
-                }
-            }
-        }
-
-        return when {
-            resumeEpisode != null && resumeProgress != null -> {
-                NextToWatch(
-                    watchProgress = resumeProgress,
-                    isResume = true,
-                    nextVideoId = resumeEpisode.id,
-                    nextSeason = resumeEpisode.season,
-                    nextEpisode = resumeEpisode.episode,
-                    displayText = localizedContext.getString(R.string.detail_btn_resume_episode, resumeEpisode.season, resumeEpisode.episode)
-                )
-            }
-            nextUnwatchedEpisode != null -> {
-                val hasWatchedSomething = fallbackProgressMap.isNotEmpty()
-                val preferredEpisode = if (hasWatchedSomething) nextUnwatchedEpisode else (defaultEpisode ?: nextUnwatchedEpisode)
-                val s = preferredEpisode.season
-                val e = preferredEpisode.episode
-                NextToWatch(
-                    watchProgress = null,
-                    isResume = false,
-                    nextVideoId = preferredEpisode.id,
-                    nextSeason = s,
-                    nextEpisode = e,
-                    displayText = if (hasWatchedSomething) {
-                        localizedContext.getString(R.string.detail_btn_next_episode, s, e)
-                    } else {
-                        localizedContext.getString(R.string.detail_btn_play_episode, s, e)
-                    }
-                )
-            }
-            else -> {
-                // Fork (caught-up fix): this branch is reached only when every
-                // available episode is watched and none is resumable - e.g.
-                // the newest aired episode of an ongoing series was just
-                // finished and the next is unreleased. It previously targeted
-                // episodes.firstOrNull(), resetting the Play button to S1E1.
-                // Target the LAST episode instead (an honest replay) and flag
-                // the state so the hero source line suppresses itself (A2).
-                val lastEpisode = episodes.lastOrNull()
-                NextToWatch(
-                    watchProgress = null,
-                    isResume = false,
-                    nextVideoId = lastEpisode?.id ?: metaId,
-                    nextSeason = lastEpisode?.season,
-                    nextEpisode = lastEpisode?.episode,
-                    displayText = if (lastEpisode != null) {
-                        localizedContext.getString(R.string.detail_btn_play_episode, lastEpisode.season, lastEpisode.episode)
-                    } else {
-                        localizedContext.getString(R.string.detail_btn_play)
-                    },
-                    isCaughtUp = true
-                )
-            }
-        }
-    }
-
     private fun findPreferredDefaultEpisode(meta: Meta): Video? {
         val defaultVideoId = meta.behaviorHints?.defaultVideoId ?: return null
         return meta.videos.firstOrNull { it.id == defaultVideoId && it.available != false }
@@ -1941,7 +1745,7 @@ class MetaDetailsViewModel @Inject constructor(
                 if (error is CancellationException) throw error
                 _uiState.update { it.copy(defaultLibraryTogglePending = false) }
                 showMessage(
-                    message = error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_update_library_failed),
+                    message = error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_update_library_failed),
                     isError = true
                 )
             }
@@ -1959,7 +1763,7 @@ class MetaDetailsViewModel @Inject constructor(
             detailSimklLists.picker(input)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            showMessage(error.message ?: context.getString(R.string.detail_error_update_library_failed), isError = true)
+            showMessage(error.message ?: localizedContext.getString(R.string.detail_error_update_library_failed), isError = true)
             return
         } ?: return
         _uiState.update { it.copy(simklPicker = picker.copy(pageAddress = known)) }
@@ -2067,7 +1871,7 @@ class MetaDetailsViewModel @Inject constructor(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (!onRefused(error)) {
-                    showMessage(error.message ?: context.getString(R.string.detail_error_update_library_failed), isError = true)
+                    showMessage(error.message ?: localizedContext.getString(R.string.detail_error_update_library_failed), isError = true)
                 }
             } finally {
                 _uiState.update { it.copy(defaultLibraryTogglePending = false) }
@@ -2356,11 +2160,11 @@ class MetaDetailsViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         pickerPending = false,
-                        pickerError = error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_load_lists_failed),
+                        pickerError = error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_load_lists_failed),
                         showListPicker = false
                     )
                 }
-                showMessage(error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_load_lists_failed), isError = true)
+                showMessage(error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_load_lists_failed), isError = true)
             }
         }
     }
@@ -2393,10 +2197,10 @@ class MetaDetailsViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         pickerPending = false,
-                        pickerError = error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_update_lists_failed)
+                        pickerError = error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_update_lists_failed)
                     )
                 }
-                showMessage(error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_update_lists_failed), isError = true)
+                showMessage(error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_update_lists_failed), isError = true)
             }
         }
     }
@@ -2442,7 +2246,7 @@ class MetaDetailsViewModel @Inject constructor(
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 showMessage(
-                    message = error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_update_watched_failed),
+                    message = error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_update_watched_failed),
                     isError = true
                 )
             }
@@ -2457,6 +2261,8 @@ class MetaDetailsViewModel @Inject constructor(
         val pendingKey = episodePendingKey(video)
         if (_uiState.value.episodeWatchedPendingKeys.contains(pendingKey)) return
 
+        // The focused card is in this season's row: moving to the next season would dispose it.
+        suppressSeasonAutoSwitch = true
         viewModelScope.launch {
             _uiState.update {
                 it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pendingKey)
@@ -2485,7 +2291,7 @@ class MetaDetailsViewModel @Inject constructor(
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 showMessage(
-                    message = error.message ?: context.getString(com.nuvio.tv.R.string.detail_error_update_episode_watched_failed),
+                    message = error.message ?: localizedContext.getString(com.nuvio.tv.R.string.detail_error_update_episode_watched_failed),
                     isError = true
                 )
             }
@@ -2499,14 +2305,7 @@ class MetaDetailsViewModel @Inject constructor(
     fun isSeasonFullyWatched(season: Int): Boolean {
         val state = _uiState.value
         val meta = state.meta ?: return false
-        val episodes = episodeSource(meta.apiType, meta.videos, state)
-            .filter { it.season == season && it.episode != null }
-        if (episodes.isEmpty()) return false
-        return episodes.all { video ->
-            val s = video.season ?: return@all false
-            val e = video.episode ?: return@all false
-            isEpisodeWatched(state.episodeProgressMap, state.watchedEpisodes, s, e)
-        }
+        return isSeasonFullyWatched(season, meta.apiType, meta.videos, state)
     }
 
     private fun markSeasonWatched(season: Int) {
@@ -2584,7 +2383,10 @@ class MetaDetailsViewModel @Inject constructor(
         val markWatched = request.markWatched
         val targets = batchWatchedTargets(request, meta.apiType, meta.videos, _uiState.value)
         if (targets.isEmpty()) {
-            showMessage(localizedContext.getString(nothingToDoRes))
+            // "Already watched" would be false when the only episodes left have not aired (Spec 203 D6).
+            if (!markWatched || !leavesUnairedUnwatched(request, meta.apiType, meta.videos, _uiState.value)) {
+                showMessage(localizedContext.getString(nothingToDoRes))
+            }
             return
         }
 
@@ -2714,6 +2516,10 @@ class MetaDetailsViewModel @Inject constructor(
 
         trailerFetchJob?.cancel()
         trailerFetchJob = viewModelScope.launch {
+            // Only the Trailer button and the autoplay use it; the Trailers tab resolves on press.
+            if (!layoutPreferenceDataStore.detailPageTrailerButtonEnabled.first() &&
+                !trailerSettingsDataStore.settings.first().enabled
+            ) return@launch
             val source = trailerService.getTrailerPlaybackSourceForItem(
                 itemId = meta.id,
                 title = meta.name,
@@ -2744,6 +2550,11 @@ class MetaDetailsViewModel @Inject constructor(
         }
     }
 
+    /** A trailer setting turned on while the page is open: its load skipped the lookup when both were off. */
+    private fun fetchTrailerUrlIfMissing() {
+        if (_uiState.value.trailerUrl == null && trailerFetchJob?.isActive != true) fetchTrailerUrl()
+    }
+
     private fun startIdleTimer() {
         idleTimerJob?.cancel()
 
@@ -2751,7 +2562,7 @@ class MetaDetailsViewModel @Inject constructor(
         if (state.trailerUrl == null || state.isTrailerPlaying) return
         if (!trailerAutoplayEnabled) return
         if (trailerHasPlayed) return
-        if (!isPlayButtonFocused) return
+        if (!isPlayButtonFocused || artworkPanelOpen) return
 
         idleTimerJob = viewModelScope.launch {
             delay(trailerDelayMs)
@@ -2767,6 +2578,14 @@ class MetaDetailsViewModel @Inject constructor(
         if (isPlayButtonFocused) return
         isPlayButtonFocused = true
         startIdleTimer()
+    }
+
+    private fun handleArtworkPanel(open: Boolean) {
+        artworkPanelOpen = open
+        if (!open) return
+        idleTimerJob?.cancel()
+        isPlayButtonFocused = false
+        if (_uiState.value.isTrailerPlaying) handleTrailerEnded()
     }
 
     private fun handleUserInteraction() {
@@ -2839,6 +2658,7 @@ class MetaDetailsViewModel @Inject constructor(
     }
 
     private fun handleSharedTrailerSelected(trailer: MetaTrailer) {
+        sharedTrailerJob?.cancel()
         val ytId = trailer.ytId?.trim().orEmpty()
         if (ytId.isBlank()) {
             _uiState.update { state ->
@@ -2875,7 +2695,7 @@ class MetaDetailsViewModel @Inject constructor(
             )
         }
 
-        viewModelScope.launch {
+        sharedTrailerJob = viewModelScope.launch {
             val source = trailerService.getTrailerPlaybackSourceFromYouTubeUrl(
                 youtubeUrl = "https://www.youtube.com/watch?v=$ytId"
             )
@@ -2905,6 +2725,7 @@ class MetaDetailsViewModel @Inject constructor(
     }
 
     private fun dismissSharedTrailerOverlay() {
+        sharedTrailerJob?.cancel()
         _uiState.update { state ->
             state.copy(
                 isSharedTrailerOverlayVisible = false,
@@ -2933,6 +2754,188 @@ internal fun shouldKeepPrecomputedNextToWatch(
     hasNextToWatch: Boolean
 ): Boolean = refineInFlight && progressMap.isEmpty() && watchedEpisodes.isEmpty() && hasNextToWatch
 
+internal data class StreamPrefetchTarget(
+    val type: String,
+    val videoId: String,
+    val season: Int?,
+    val episode: Int?,
+    /** The meta id, for the binge-group cache the stream screen reads. */
+    val contentId: String?
+)
+
+/** What the hero source line previews: exactly the id and episode Play requests, or null for none. */
+internal fun heroPrefetchTarget(meta: Meta, ntw: NextToWatch?, hasSeasons: Boolean): StreamPrefetchTarget? {
+    val nextId = ntw?.nextVideoId
+    return when {
+        // Fork (caught-up fix, A2): checked BEFORE nextId - the
+        // caught-up target is the non-null LAST episode, which
+        // would otherwise match the branch below and key the hero
+        // line to a replay the user did not ask to preview.
+        ntw?.isCaughtUp == true -> null
+        // Series: the hero button plays this exact video id.
+        nextId != null && (ntw.nextSeason != null || hasSeasons) ->
+            StreamPrefetchTarget(meta.apiType, nextId, ntw.nextSeason, ntw.nextEpisode, meta.id)
+        // Movie: the hero button requests the meta's default video
+        // (behaviorHints.defaultVideoId, else the meta id itself). Its nextVideoId is
+        // the progress identity (meta.id), not the id Play requests.
+        !hasSeasons -> StreamPrefetchTarget(meta.apiType, meta.playRequestVideoId(), null, null, meta.id)
+        else -> null
+    }
+}
+
+/**
+ * What Play targets, from the latest progress and the watched sets. [episodes] is every available
+ * episode in order, unaired ones included; [isAired] is the [airedRule] of the whole list, which also
+ * sees a season's first episode when that one is flagged unavailable.
+ */
+internal fun buildNextToWatchFromLatestProgress(
+    context: Context,
+    latestProgress: WatchProgress?,
+    episodes: List<Video>,
+    isAired: (Video) -> Boolean,
+    fallbackProgressMap: Map<Pair<Int, Int>, WatchProgress>,
+    watchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
+    metaId: String,
+    defaultEpisode: Video? = null,
+    isRewatchMode: Boolean = false
+): NextToWatch {
+    if (episodes.isEmpty()) {
+        return NextToWatch(
+            watchProgress = null,
+            isResume = false,
+            nextVideoId = metaId,
+            nextSeason = null,
+            nextEpisode = null,
+            displayText = context.getString(R.string.detail_btn_play)
+        )
+    }
+
+    // Only an aired episode is offered next; the full list still matches the latest watched one.
+    // A series with nothing aired yet keeps its first episode as the target.
+    val canOffer: (Video) -> Boolean = if (episodes.any(isAired)) isAired else { _ -> true }
+
+    if (latestProgress?.season != null && latestProgress.episode != null) {
+        val season = latestProgress.season
+        val episode = latestProgress.episode
+        val matchedIndex = episodes.indexOfFirst { it.season == season && it.episode == episode }
+
+        if (latestProgress.canResume()) {
+            val matchedEpisode = if (matchedIndex >= 0) episodes[matchedIndex] else null
+            return NextToWatch(
+                watchProgress = latestProgress,
+                isResume = true,
+                nextVideoId = matchedEpisode?.id ?: latestProgress.videoId,
+                nextSeason = season,
+                nextEpisode = episode,
+                displayText = context.getString(R.string.detail_btn_resume_episode, season, episode)
+            )
+        }
+
+        if (latestProgress.isCompleted() && matchedIndex >= 0) {
+            // Rewatch mode takes the next episode whether or not it is watched already.
+            val next = episodes.drop(matchedIndex + 1).firstOrNull { candidate ->
+                val s = candidate.season ?: return@firstOrNull false
+                val e = candidate.episode ?: return@firstOrNull false
+                (isRewatchMode || !isEpisodeWatched(fallbackProgressMap, watchedEpisodes, s, e)) && canOffer(candidate)
+            }
+            if (next != null) {
+                return NextToWatch(
+                    watchProgress = null,
+                    isResume = false,
+                    nextVideoId = next.id,
+                    nextSeason = next.season,
+                    nextEpisode = next.episode,
+                    displayText = context.getString(R.string.detail_btn_next_episode, next.season, next.episode)
+                )
+            }
+        }
+    }
+
+    var resumeEpisode: Video? = null
+    var resumeProgress: WatchProgress? = null
+    var nextUnwatchedEpisode: Video? = null
+
+    for (episode in episodes) {
+        val season = episode.season ?: continue
+        val ep = episode.episode ?: continue
+        val progress = fallbackProgressMap[season to ep]
+
+        if (progress != null) {
+            if (progress.canResume()) {
+                resumeEpisode = episode
+                resumeProgress = progress
+                break
+            } else if (progress.isCompleted()) {
+                continue
+            }
+        }
+        // Check watchedEpisodes — covers both batch marks and episodes
+        // that haven't propagated to episodeProgressMap yet.
+        if (progress == null && (season to ep) in watchedEpisodes) {
+            continue
+        }
+        if (progress == null) {
+            if (!canOffer(episode)) continue
+            nextUnwatchedEpisode = episode
+            break
+        }
+    }
+
+    return when {
+        resumeEpisode != null && resumeProgress != null -> {
+            NextToWatch(
+                watchProgress = resumeProgress,
+                isResume = true,
+                nextVideoId = resumeEpisode.id,
+                nextSeason = resumeEpisode.season,
+                nextEpisode = resumeEpisode.episode,
+                displayText = context.getString(R.string.detail_btn_resume_episode, resumeEpisode.season, resumeEpisode.episode)
+            )
+        }
+        nextUnwatchedEpisode != null -> {
+            val hasWatchedSomething = fallbackProgressMap.isNotEmpty()
+            val preferredEpisode = if (hasWatchedSomething) nextUnwatchedEpisode else (defaultEpisode?.takeIf(canOffer) ?: nextUnwatchedEpisode)
+            val s = preferredEpisode.season
+            val e = preferredEpisode.episode
+            NextToWatch(
+                watchProgress = null,
+                isResume = false,
+                nextVideoId = preferredEpisode.id,
+                nextSeason = s,
+                nextEpisode = e,
+                displayText = if (hasWatchedSomething) {
+                    context.getString(R.string.detail_btn_next_episode, s, e)
+                } else {
+                    context.getString(R.string.detail_btn_play_episode, s, e)
+                }
+            )
+        }
+        else -> {
+            // Fork (caught-up fix): this branch is reached only when every
+            // aired episode is watched and none is resumable - e.g.
+            // the newest aired episode of an ongoing series was just
+            // finished and the next is unreleased. It previously targeted
+            // episodes.firstOrNull(), resetting the Play button to S1E1.
+            // Target the LAST aired episode instead (an honest replay) and flag
+            // the state so the hero source line suppresses itself (A2).
+            val lastEpisode = episodes.lastOrNull(canOffer)
+            NextToWatch(
+                watchProgress = null,
+                isResume = false,
+                nextVideoId = lastEpisode?.id ?: metaId,
+                nextSeason = lastEpisode?.season,
+                nextEpisode = lastEpisode?.episode,
+                displayText = if (lastEpisode != null) {
+                    context.getString(R.string.detail_btn_play_episode, lastEpisode.season, lastEpisode.episode)
+                } else {
+                    context.getString(R.string.detail_btn_play)
+                },
+                isCaughtUp = true
+            )
+        }
+    }
+}
+
 /**
  * Episodes the season/batch actions pick from. For "other" type, episodesForSeason
  * (synthetic season/episode numbers); for regular series, the meta's videos so any season
@@ -2956,24 +2959,60 @@ internal val BatchWatchedRequest.markWatched: Boolean
     get() = this !is BatchWatchedRequest.UnmarkSeason
 
 /**
+ * Whether every aired episode of [season] is watched, so its menu offers unmark. Unaired ones count
+ * only once marked, so marks a season got before it aired can still be cleared.
+ */
+internal fun isSeasonFullyWatched(
+    season: Int,
+    apiType: String,
+    videos: List<Video>,
+    state: MetaDetailsUiState
+): Boolean {
+    val source = episodeSource(apiType, videos, state)
+    val episodes = source.filter { it.season == season && it.episode != null }
+    val unwatched = episodes.filterNot { video ->
+        val episode = video.episode ?: return@filterNot false
+        isEpisodeWatched(state.episodeProgressMap, state.watchedEpisodes, season, episode)
+    }
+    // Runs in composition: with nothing watched or nothing left, no date is parsed.
+    if (unwatched.size == episodes.size) return false
+    return unwatched.isEmpty() || unwatched.none(episodes.airedRule())
+}
+
+/**
  * Episodes [request] changes: those it covers in the [episodeSource] (all carry season and
- * episode) that are not already in the requested state per [state]'s progress and watched set.
+ * episode) that are not already in the requested state per [state]'s progress and watched set. A mark
+ * skips episodes that have not aired; an unmark covers them.
  */
 internal fun batchWatchedTargets(
     request: BatchWatchedRequest,
     apiType: String,
     videos: List<Video>,
     state: MetaDetailsUiState
-): List<Video> = episodeSource(apiType, videos, state).filter { video ->
-    val season = video.season ?: return@filter false
-    val episode = video.episode ?: return@filter false
-    val covered = when (request) {
-        is BatchWatchedRequest.MarkSeason -> season == request.season
-        is BatchWatchedRequest.UnmarkSeason -> season == request.season
-        is BatchWatchedRequest.MarkPreviousEpisodes -> season == request.season && episode < request.episode
-        is BatchWatchedRequest.MarkPreviousSeasons -> season < request.season && season > 0
+): List<Video> {
+    val source = episodeSource(apiType, videos, state)
+    val covered = source.filter { video -> request.changes(video, state) }
+    return if (request.markWatched) covered.filter(source.airedRule()) else covered
+}
+
+/** With no [batchWatchedTargets] for a mark: whether episodes were left out because they have not aired. */
+internal fun leavesUnairedUnwatched(
+    request: BatchWatchedRequest,
+    apiType: String,
+    videos: List<Video>,
+    state: MetaDetailsUiState
+): Boolean = episodeSource(apiType, videos, state).any { request.changes(it, state) }
+
+private fun BatchWatchedRequest.changes(video: Video, state: MetaDetailsUiState): Boolean {
+    val season = video.season ?: return false
+    val episode = video.episode ?: return false
+    val covered = when (this) {
+        is BatchWatchedRequest.MarkSeason -> season == this.season
+        is BatchWatchedRequest.UnmarkSeason -> season == this.season
+        is BatchWatchedRequest.MarkPreviousEpisodes -> season == this.season && episode < this.episode
+        is BatchWatchedRequest.MarkPreviousSeasons -> season < this.season && season > 0
     }
-    covered && isEpisodeWatched(state.episodeProgressMap, state.watchedEpisodes, season, episode) != request.markWatched
+    return covered && isEpisodeWatched(state.episodeProgressMap, state.watchedEpisodes, season, episode) != markWatched
 }
 
 /**

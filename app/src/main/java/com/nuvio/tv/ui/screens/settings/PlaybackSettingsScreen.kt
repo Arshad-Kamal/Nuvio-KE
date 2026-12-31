@@ -233,6 +233,7 @@ internal fun PlaybackSettingsContent(
         onSetUseForcedSubtitles = { enabled -> coroutineScope.launch { viewModel.setUseForcedSubtitles(enabled) } },
         onSetAddonSubtitlesEnabled = { enabled -> coroutineScope.launch { viewModel.setAddonSubtitlesEnabled(enabled) } },
         onSetSubtitleAutoSyncEnabled = { enabled -> coroutineScope.launch { viewModel.setSubtitleAutoSyncEnabled(enabled) } },
+        onSetSubtitlesAfterRewind = { enabled -> coroutineScope.launch { viewModel.setSubtitlesAfterRewind(enabled) } },
         onSetSubtitleShowOnlyPreferredLanguages = { enabled ->
             coroutineScope.launch { viewModel.setSubtitleShowOnlyPreferredLanguages(enabled) }
         },
@@ -240,6 +241,7 @@ internal fun PlaybackSettingsContent(
             coroutineScope.launch { viewModel.setSubtitleStripSdh(enabled) }
         },
         onSetSubtitleEdgeStyle = { style -> coroutineScope.launch { viewModel.setSubtitleEdgeStyle(style) } },
+        onSetSubtitleBoxCorners = { coroutineScope.launch { viewModel.setSubtitleBoxCorners(it) } },
         onSetSubtitleOutlineWidth = { coroutineScope.launch { viewModel.setSubtitleOutlineWidth(it) } },
         onSetSubtitleHdrStyleEnabled = { coroutineScope.launch { viewModel.setSubtitleHdrStyleEnabled(it) } },
         onSetSubtitleHdrTextColor = { coroutineScope.launch { viewModel.setSubtitleHdrTextColor(it) } },

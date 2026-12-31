@@ -1,10 +1,12 @@
 package com.nuvio.tv.ui.components
 
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.core.tmdb.TmdbService
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.repository.MetaRepository
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +22,40 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MetaFocusPrefetcherTest {
+
+    private val tmdbService = mockk<TmdbService> {
+        coEvery { tmdbToImdb(603, "movie") } returns "tt0133093"
+        coEvery { tmdbToImdb(1, "movie") } returns null
+    }
+
+    @Test
+    fun `a tmdb card is fetched and read back under the IMDb id Details uses`() = runTest {
+        val requested = mutableListOf<String>()
+        val repository = repository(requested)
+        every { repository.getCachedMeta("movie", "tt0133093") } returns meta(background = BACKDROP)
+        val prefetcher = MetaFocusPrefetcher(repository, tmdbService)
+        prefetcher.bind(backgroundScope)
+
+        prefetcher.prefetchOnFocus("tmdb:603", "movie")
+        advanceTimeBy(200)
+        runCurrent()
+
+        assertEquals(listOf("tt0133093"), requested)
+        assertEquals(BACKDROP, prefetcher.cachedBackdrop("tmdb:603", "movie"))
+    }
+
+    @Test
+    fun `a tmdb card TMDB has no IMDb id for keeps its own id`() = runTest {
+        val requested = mutableListOf<String>()
+        val prefetcher = MetaFocusPrefetcher(repository(requested), tmdbService)
+        prefetcher.bind(backgroundScope)
+
+        prefetcher.prefetchOnFocus("tmdb:1", "movie")
+        advanceTimeBy(200)
+        runCurrent()
+
+        assertEquals(listOf("tmdb:1"), requested)
+    }
 
     // backgroundScope work is not run by advanceUntilIdle, so the 150 ms debounce is
     // advanced explicitly with advanceTimeBy + runCurrent.
@@ -50,7 +86,7 @@ class MetaFocusPrefetcherTest {
     @Test
     fun `a fetch cancelled by the next focus is retried when the card regains focus`() = runTest {
         val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested, ::hangFirst))
+        val prefetcher = MetaFocusPrefetcher(repository(requested, ::hangFirst), tmdbService)
         prefetcher.bind(backgroundScope)
 
         prefetcher.prefetchOnFocus("a", "movie")
@@ -67,25 +103,9 @@ class MetaFocusPrefetcherTest {
     }
 
     @Test
-    fun `a successfully fetched id is not fetched again`() = runTest {
-        val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested))
-        prefetcher.bind(backgroundScope)
-
-        prefetcher.prefetchOnFocus("a", "movie")
-        advanceTimeBy(200)
-        runCurrent()
-        prefetcher.prefetchOnFocus("a", "movie")
-        advanceTimeBy(200)
-        runCurrent()
-
-        assertEquals(listOf("a"), requested)
-    }
-
-    @Test
     fun `refocusing the card whose fetch is in flight keeps that fetch`() = runTest {
         val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested, ::hangFirst))
+        val prefetcher = MetaFocusPrefetcher(repository(requested, ::hangFirst), tmdbService)
         prefetcher.bind(backgroundScope)
 
         prefetcher.prefetchOnFocus("a", "movie")
@@ -101,7 +121,7 @@ class MetaFocusPrefetcherTest {
     @Test
     fun `refocusing the card within its debounce keeps the original timer`() = runTest {
         val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested))
+        val prefetcher = MetaFocusPrefetcher(repository(requested), tmdbService)
         prefetcher.bind(backgroundScope)
 
         prefetcher.prefetchOnFocus("a", "movie")
@@ -118,7 +138,7 @@ class MetaFocusPrefetcherTest {
     @Test
     fun `moving focus within the debounce fetches only the last card`() = runTest {
         val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested))
+        val prefetcher = MetaFocusPrefetcher(repository(requested), tmdbService)
         prefetcher.bind(backgroundScope)
 
         prefetcher.prefetchOnFocus("a", "movie")
@@ -132,10 +152,11 @@ class MetaFocusPrefetcherTest {
     }
 
     @Test
-    fun `a failed fetch is retried the next time the card gains focus`() = runTest {
+    fun `a finished fetch is asked again the next time the card gains focus`() = runTest {
         val requested = mutableListOf<String>()
         val prefetcher = MetaFocusPrefetcher(
-            repository(requested) { call -> if (call == 1) NetworkResult.Error("offline") else success() }
+            repository(requested) { call -> if (call == 1) NetworkResult.Error("offline") else success() },
+            tmdbService
         )
         prefetcher.bind(backgroundScope)
 
@@ -152,7 +173,7 @@ class MetaFocusPrefetcherTest {
     @Test
     fun `focus before bind fetches nothing`() = runTest {
         val requested = mutableListOf<String>()
-        val prefetcher = MetaFocusPrefetcher(repository(requested))
+        val prefetcher = MetaFocusPrefetcher(repository(requested), tmdbService)
 
         prefetcher.prefetchOnFocus("a", "movie")
         advanceTimeBy(200)
@@ -173,7 +194,7 @@ class MetaFocusPrefetcherTest {
     private fun fetching(vararg results: NetworkResult<Meta>): MetaFocusPrefetcher {
         val repository = mockk<MetaRepository>()
         every { repository.getMetaFromAllAddons(any(), any(), any()) } returns flowOf(*results)
-        return MetaFocusPrefetcher(repository)
+        return MetaFocusPrefetcher(repository, tmdbService)
     }
 
     @Test
@@ -182,7 +203,7 @@ class MetaFocusPrefetcherTest {
         every { repository.getCachedMeta("movie", "a") } returns meta(background = BACKDROP)
         every { repository.getCachedMeta("movie", "b") } returns meta(background = null)
         every { repository.getCachedMeta("movie", "c") } returns null
-        val prefetcher = MetaFocusPrefetcher(repository)
+        val prefetcher = MetaFocusPrefetcher(repository, tmdbService)
 
         assertEquals(BACKDROP, prefetcher.cachedLandscapeBackdrop("a", "movie"))
         assertNull(prefetcher.cachedLandscapeBackdrop("b", "movie"))

@@ -48,6 +48,7 @@ internal fun PlayerRuntimeController.releasePlayer(flushPlaybackState: Boolean) 
     subtitleManualSyncLoadJob?.cancel()
     cancelAutomaticSubtitleSync() // Spec 108
     stopSidecarAddonSubtitle(clearView = true)
+    stopSidecarAddonSubtitle(sidecar = secondSidecar) // still named in the state: the next start ends or finds it again
     subtitleTimingRefreshJob?.cancel()
     subtitleTimingRefreshJob = null
     playbackPreparationJob?.cancel()

@@ -23,6 +23,7 @@ https://github.com/user-attachments/assets/de75164a-e5c4-408c-b980-94ef0a529095
 - **TMDB key:** bring your own, free from themoviedb.org (the API Key, not the Read Access Token). Add it in
   Settings › Integrations › TMDB API key, typed on the TV or sent from your phone by QR code. Until then TMDB
   settings are dimmed.
+- **All keys, step by step:** [KEYS.md](KEYS.md) covers TMDB, MDBList, Simkl and WeTrakr, with pictures.
 - **Updates:** once a day the app checks this repo's Releases and shows an Update pill; nothing installs without you.
   Turn it off in Settings › About.
 

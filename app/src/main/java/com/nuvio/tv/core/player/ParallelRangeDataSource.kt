@@ -278,7 +278,6 @@ internal class ParallelRangeDataSource(
             @Volatile var depthStepIntervalMs: Long = RATE_LIMIT_DEPTH_STEP_BASE_MS
             val rateLimitEscalation = AtomicInteger(0)
             private val rateLimitLock = Any()
-            val activeSources: MutableSet<DataSource> = java.util.concurrent.ConcurrentHashMap.newKeySet()
             // L2-13/57: pool cap recorded by teardownSessionLocked BEFORE
             // abandoned is set (volatile ordering), so a worker that sees the
             // teardown releases under it: 0 on player shutdown (free, never
@@ -554,11 +553,10 @@ internal class ParallelRangeDataSource(
         private fun teardownSessionLocked(session: ChunkSession, poolCap: Int) {
             // Before abandoned: a worker that observes abandoned must see the cap.
             session.releasePoolCap = poolCap
+            // Each worker sees this after its current read and closes its own source. Never close one
+            // from here: OkHttp's stream is not thread-safe, so a close under a running read throws and
+            // leaks the connection (Spec 204 L2-02). A stalled read or connect ends at its timeout.
             session.abandoned.set(true)
-            session.activeSources.forEach { ds ->
-                try { ds.close() } catch (_: Exception) {}
-            }
-            session.activeSources.clear()
             val indices = session.futures.keys.toList()
             for (index in indices) {
                 retireFuture(session, index, expectedFuture = null, livePoolCap = poolCap)
@@ -685,6 +683,8 @@ internal class ParallelRangeDataSource(
          * nt13: create the pending session for [requestUri] if one is not already
          * usable. Returns null when a pre-start would be pointless (the live session
          * already serves this URI) or unsafe (a pending session for this URI exists).
+         * Request headers are not compared: a live session took the open-time ones, which a pre-start
+         * cannot know (nt15 at adoption). Without that a same-link rebuild fetched a chunk nobody read.
          */
         private fun obtainPendingSession(
             requestUri: Uri,
@@ -698,15 +698,18 @@ internal class ParallelRangeDataSource(
                 // Spec 91 K1: a marked stream opens plain and would never adopt the pre-start.
                 if (singleConnectionMark?.requestUri == requestUri) return null
                 val live = currentChunkSession
+                // Past the TTL the open takes neither session: a new pre-start replaces them.
                 if (live != null && !live.abandoned.get() && live.requestUri == requestUri &&
-                    live.chunkSize == chunkSz && live.requestHeaders == requestHeaders
+                    live.chunkSize == chunkSz &&
+                    SystemClock.uptimeMillis() - live.lastUsedAtMs <= RETAINED_SESSION_TTL_MS
                 ) {
                     return null
                 }
                 val existingPending = pendingChunkSession
                 if (existingPending != null) {
                     if (!existingPending.abandoned.get() && existingPending.requestUri == requestUri &&
-                        existingPending.chunkSize == chunkSz && existingPending.requestHeaders == requestHeaders
+                        existingPending.chunkSize == chunkSz &&
+                        SystemClock.uptimeMillis() - existingPending.lastUsedAtMs <= RETAINED_SESSION_TTL_MS
                     ) {
                         return null
                     }
@@ -752,8 +755,13 @@ internal class ParallelRangeDataSource(
 
         /** Open (or reuse) the current session through the real obtainSession path. */
         @VisibleForTesting
-        internal fun obtainSessionForTest(requestUri: Uri, chunkSz: Long, poolCap: Int): Any =
-            obtainSession(requestUri, emptyMap(), chunkSz, chunkCap = 1, poolCap = poolCap, prefetchWindow = 1)
+        internal fun obtainSessionForTest(
+            requestUri: Uri,
+            chunkSz: Long,
+            poolCap: Int,
+            requestHeaders: Map<String, String> = emptyMap()
+        ): Any =
+            obtainSession(requestUri, requestHeaders, chunkSz, chunkCap = 1, poolCap = poolCap, prefetchWindow = 1)
 
         /** Create the pre-start (pending) session through the real obtainPendingSession path; null = not created. */
         @VisibleForTesting
@@ -1183,6 +1191,8 @@ internal class ParallelRangeDataSource(
         // upstream a5e29d3cd). Reuse the probe as the single connection.
         if (openLength == C.LENGTH_UNSET.toLong() || !boundedRangeHonoured) {
             Log.w(TAG, "Falling back to single connection (length=${openLength}, rangeHonoured=$boundedRangeHonoured)")
+            // A pre-started chunk 0 (Spec 204 L3-09) would download beside this connection, for nobody.
+            stopChunkSessions(dataSpec.uri)
             fallbackSource = probeSource
             // Keep state consistent with the subtitle fallback path (position is
             // already set above): known length gives a real total, unknown stays unset.
@@ -1493,6 +1503,22 @@ internal class ParallelRangeDataSource(
         Log.w(TAG, "CHUNK_FALLBACK class=$failureClass host=${requestUri.host}: single connection from the next open")
     }
 
+    /** [requestUri]'s chunk sessions stop here. Cap 0: the plain path never takes their buffers back. */
+    private fun stopChunkSessions(requestUri: Uri) {
+        synchronized(sessionLock) {
+            currentChunkSession?.takeIf { it.requestUri == requestUri }?.let {
+                teardownSessionLocked(it, poolCap = 0)
+                currentChunkSession = null
+            }
+            pendingChunkSession?.takeIf { it.requestUri == requestUri }?.let {
+                teardownSessionLocked(it, poolCap = 0)
+                pendingChunkSession = null
+            }
+        }
+        drainIdleBuffers(chunkSize)
+        session = null
+    }
+
     /**
      * Spec 91 K1: the marked stream's open (local read state already reset by [open]), one plain
      * connection on the request URI (redirects re-resolved, as the plain path does on every open).
@@ -1500,19 +1526,7 @@ internal class ParallelRangeDataSource(
      * is accepted, since OkHttpDataSource has already skipped to it inside open().
      */
     private fun openSingleConnection(dataSpec: DataSpec, mark: SingleConnectionMark): Long {
-        // The stream's chunk sessions stop here. Cap 0: the plain path never takes their buffers back.
-        synchronized(sessionLock) {
-            currentChunkSession?.takeIf { it.requestUri == mark.requestUri }?.let {
-                teardownSessionLocked(it, poolCap = 0)
-                currentChunkSession = null
-            }
-            pendingChunkSession?.takeIf { it.requestUri == mark.requestUri }?.let {
-                teardownSessionLocked(it, poolCap = 0)
-                pendingChunkSession = null
-            }
-        }
-        drainIdleBuffers(chunkSize)
-        session = null
+        stopChunkSessions(mark.requestUri)
         resolvedUri = null
         val source = upstreamFactory.createDataSource()
         transferListeners.forEach { source.addTransferListener(it) }
@@ -1775,10 +1789,7 @@ internal class ParallelRangeDataSource(
             if (current != staleUri) return true
             if (activeSession.failedReResolveFor == staleUri) return false
             val probe = upstreamFactory.createDataSource()
-            activeSession.activeSources.add(probe)
             try {
-                // A teardown between the check above and the add would have missed this probe.
-                if (activeSession.abandoned.get() || future.isCancelled) return false
                 probe.open(DataSpec.Builder().setUri(activeSession.requestUri).setPosition(0L).setLength(1L).build())
                 val total = validatedProbeTotal(0L, 1L, probe.responseCode, probe.responseHeaders)
                 val knownTotal = activeSession.totalLength
@@ -1799,7 +1810,6 @@ internal class ParallelRangeDataSource(
                 activeSession.failedReResolveFor = staleUri
                 return false
             } finally {
-                activeSession.activeSources.remove(probe)
                 try { probe.close() } catch (_: Exception) {}
             }
         }
@@ -1863,7 +1873,6 @@ internal class ParallelRangeDataSource(
 
         val ds = upstreamFactory.createDataSource()
         transferListeners.forEach { ds.addTransferListener(it) }
-        activeSession.activeSources.add(ds)
         try {
             val uri = activeSession.resolvedUri ?: activeSession.requestUri
             val spec = DataSpec.Builder()
@@ -1884,7 +1893,6 @@ internal class ParallelRangeDataSource(
             Log.d(TAG, "Successfully downloaded chunk $chunkIndex, size=${chunk.size} bytes")
             return chunk
         } finally {
-            activeSession.activeSources.remove(ds)
             try { ds.close() } catch (_: Exception) {}
         }
     }
@@ -2619,6 +2627,12 @@ internal object PrefetchWindowStore {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uri, ParallelRangeDataSource.BootstrapCacheEntry>?): Boolean {
             return size > STORE_CAP
         }
+    }
+
+    /** For a replay that must follow the link's redirect again: the stored bytes may be another file's. */
+    fun clear() {
+        synchronized(headEntries) { headEntries.clear() }
+        synchronized(tailEntries) { tailEntries.clear() }
     }
 
     fun putHead(entry: ParallelRangeDataSource.BootstrapCacheEntry) {

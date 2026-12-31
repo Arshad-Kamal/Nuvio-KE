@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Build
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.builtinsources.UsenetBackupSeal
+import com.nuvio.tv.data.local.ArtworkPickStore
 import com.nuvio.tv.data.local.ProfileDataStore
+import com.nuvio.tv.domain.artwork.photoIds
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -21,11 +23,11 @@ import kotlin.time.Clock
 
 /** What an export did (Spec 101 R9, D41). */
 sealed interface BackupExportResult {
-    /** The file was written and synced; [sizeBytes] is its size on disk. */
-    data class Written(val sizeBytes: Long) : BackupExportResult
+    /** The file was written and synced; [sizeBytes] is its size on disk. [photosLeftOut]: poster photos that did not fit (Spec 212 D9). */
+    data class Written(val sizeBytes: Long, val photosLeftOut: Int = 0) : BackupExportResult
 
-    /** Saved as a manual backup (ManualBackups). */
-    data class Saved(val backup: SavedBackup) : BackupExportResult
+    /** Saved as a manual backup (ManualBackups); [photosLeftOut] as [Written]'s. */
+    data class Saved(val backup: SavedBackup, val photosLeftOut: Int = 0) : BackupExportResult
 
     /**
      * Over a limit (D41, b13): nothing was kept. [store] and [profile] name the one part over its own limit
@@ -153,6 +155,8 @@ internal suspend fun writeBackupFile(
         // the copy has nothing of them to undo, and a full gallery would fill most of its budget.
         val entries = snapshot.entries(ids, PLAIN_GROUPS, held, withPhotos = !copy)
         val secrets = if (pin != null || copy) snapshot.entries(ids, SECRET_GROUPS, held) else emptyList()
+        // Last, once all else is charged: what does not fit stays out, and the backup is still made (Spec 212 D9).
+        var photos: BackupSnapshot.PosterPhotos? = null
         val body = if (copy) {
             BackupBody(entries, copySecrets = secrets)
         } else {
@@ -160,10 +164,15 @@ internal suspend fun writeBackupFile(
             // The reader holds the box beside the opened secrets (BackupCodec.openSecrets): charge it too,
             // so every file written opens within the same budget.
             box?.let { held.charge(SectionCost.of(BackupLine.Sealed(it))) }
+            photos = snapshot.posterPhotos(usedPhotos(entries)) { photo ->
+                val cost = SectionCost.of(BackupLine.Entry(photo))
+                held.fits(0, cost).also { fits -> if (fits) held.charge(cost) }
+            }
             BackupBody(entries, box)
         }
+        var leftOut = photos?.leftOut ?: 0
         FileOutputStream(target).use { out ->
-            BackupCodec.write(out, header, body)
+            leftOut += BackupCodec.write(out, header, body, photos?.entries.orEmpty())
             out.fd.sync()
         }
         val size = target.length()
@@ -172,7 +181,7 @@ internal suspend fun writeBackupFile(
             return BackupExportResult.TooLarge("phone size", store = null, profile = null)
         }
         kept = true
-        return BackupExportResult.Written(size)
+        return BackupExportResult.Written(size, leftOut)
     } catch (e: BackupCheckException) {
         return if (e.tooLarge) BackupExportResult.TooLarge(e.detail, e.store, e.profile) else BackupExportResult.Failed(e.detail)
     } catch (e: BackupTooLargeException) {
@@ -183,3 +192,10 @@ internal suspend fun writeBackupFile(
         if (!kept) target.delete()
     }
 }
+
+/** The photos the profiles' made posters are drawn on, from the picked artwork in [entries]. */
+private fun usedPhotos(entries: List<BackupEntry>): Set<String> =
+    entries.filterIsInstance<BackupEntry.Prefs>()
+        .filter { it.store == ArtworkPickStore.FEATURE }
+        .mapNotNull { (it.values[ArtworkPickStore.TITLES_KEY] as? BackupValue.Str)?.value }
+        .flatMapTo(HashSet()) { ArtworkPickStore.decode(it).photoIds() }

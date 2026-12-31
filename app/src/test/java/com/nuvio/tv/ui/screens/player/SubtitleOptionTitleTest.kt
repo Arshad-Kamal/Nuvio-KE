@@ -26,17 +26,28 @@ class SubtitleOptionTitleTest {
 
     @Test
     fun `addon title is the Stremio label, else the language name`() {
-        assertEquals("SDH · Netflix", addonSubtitleTitle(subtitle("SDH · Netflix")))
-        assertEquals("English", addonSubtitleTitle(subtitle(null)))
+        assertEquals("SDH · Netflix", addonSubtitleTitle(subtitle("SDH · Netflix"), "Unknown"))
+        assertEquals("English", addonSubtitleTitle(subtitle(null), "Unknown"))
         // A label that only repeats the language code adds nothing.
-        assertEquals("English", addonSubtitleTitle(subtitle("eng")))
+        assertEquals("English", addonSubtitleTitle(subtitle("eng"), "Unknown"))
+        // An undetermined language takes the caller's (translated) label.
+        assertEquals("Unbekannt", addonSubtitleTitle(subtitle(null).copy(lang = "und"), "Unbekannt"))
+    }
+
+    @Test
+    fun `an undetermined language reads as one translated word in the flat row`() {
+        val label = subtitleLanguageLabel("und", "Unbekannt")
+        assertEquals("Unbekannt", label)
+        assertEquals("Unbekannt", flatSubtitleTitle(label, "und", addonSubtitleTitle(subtitle(null).copy(lang = "und"), "Unbekannt")))
+        val unk = subtitleLanguageLabel("unk", "Unbekannt")
+        assertEquals("Unbekannt", flatSubtitleTitle(unk, "unk", internalSubtitleTitle(track("", "unk"), "unk", "Unbekannt")))
     }
 
     @Test
     fun `flat row title leads with the language and adds only new information`() {
         assertEquals("Polish", flatSubtitleTitle("Polish", "pl", internalSubtitleTitle(track("pol", "pol"), "pl", "Unknown")))
-        assertEquals("English SDH · Netflix", flatSubtitleTitle("English", "en", addonSubtitleTitle(subtitle("SDH · Netflix"))))
-        assertEquals("English", flatSubtitleTitle("English", "en", addonSubtitleTitle(subtitle("eng"))))
+        assertEquals("English SDH · Netflix", flatSubtitleTitle("English", "en", addonSubtitleTitle(subtitle("SDH · Netflix"), "Unknown")))
+        assertEquals("English", flatSubtitleTitle("English", "en", addonSubtitleTitle(subtitle("eng"), "Unknown")))
         assertEquals("Unknown", flatSubtitleTitle("Unknown", "__unknown__", "Unknown"))
         assertEquals("English Commentary", flatSubtitleTitle("English", "en", "Commentary"))
     }

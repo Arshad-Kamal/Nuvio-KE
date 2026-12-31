@@ -70,6 +70,24 @@ enum class ContentRatingCap(val storageKey: String, val ratings: Set<String>) {
         fun usTierOf(rating: String?, nonUsRatings: Map<String, String>): ContentRatingCap? =
             tierOf(rating) ?: NonUsRatingBoards.usTierOf(nonUsRatings)
 
+        /**
+         * Spec 190 D3: the lowest tier an MDBList `age_rating` places a title at. MDBList's young ages are not trusted
+         * (it put a mafia documentary at age 3), so an MDBList-placed title never reaches Older kids or Little kids, and
+         * a lower cap never needs to ask MDBList.
+         */
+        val MDBLIST_AGE_FLOOR: ContentRatingCap = TEENS
+
+        /**
+         * Spec 190 D3: MDBList's integer [age] as a tier: 1-14 [MDBLIST_AGE_FLOOR], 15-17 [MATURE], 18+ [ADULTS_ONLY];
+         * null (unknown, hidden under a limit) for an absent age or 0 and below, which may only mean "not set".
+         */
+        fun ofMdbListAge(age: Int?): ContentRatingCap? = when {
+            age == null || age <= 0 -> null
+            age <= 14 -> MDBLIST_AGE_FLOOR
+            age <= 17 -> MATURE
+            else -> ADULTS_ONLY
+        }
+
         /** The cap stored as [key]; null for an absent or unknown key (the store decides what junk means). */
         fun fromStorageKey(key: String?): ContentRatingCap? = entries.firstOrNull { it.storageKey == key }
     }
@@ -81,14 +99,16 @@ enum class ContentRatingCap(val storageKey: String, val ratings: Set<String>) {
  * (the addon's `app_extras.certification`): a bare code cannot say which board issued it, and
  * several non-US boards reuse US spellings ("PG", "G"). Non-US codes arrive only keyed by country
  * in [nonUsRatings] (`app_extras.certifications`), read when [rating] is unknown (Spec 102) or to
- * cross-check a known one (Spec 167 A, [ContentRatingCap.effectiveTierOf]).
+ * cross-check a known one (Spec 167 A, [ContentRatingCap.effectiveTierOf]). [mdbListTier]
+ * ([ContentRatingCap.ofMdbListAge]) places a title only when those place nothing (Spec 190).
  */
 fun isRatingAllowed(
     rating: String?,
     cap: ContentRatingCap?,
-    nonUsRatings: Map<String, String> = emptyMap()
+    nonUsRatings: Map<String, String> = emptyMap(),
+    mdbListTier: ContentRatingCap? = null
 ): Boolean {
     if (cap == null) return true
-    val tier = ContentRatingCap.effectiveTierOf(rating, nonUsRatings) ?: return false
+    val tier = ContentRatingCap.effectiveTierOf(rating, nonUsRatings) ?: mdbListTier ?: return false
     return tier <= cap
 }

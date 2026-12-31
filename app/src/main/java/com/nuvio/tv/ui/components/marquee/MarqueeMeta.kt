@@ -49,6 +49,7 @@ import androidx.tv.material3.Text
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import java.util.Locale
 
 // Text blocks over artwork (spec §Screens hero/info column, §Motion): meta row, progress bar
@@ -130,7 +131,7 @@ internal fun MarqueeEyebrow(text: String, accent: () -> Color, modifier: Modifie
 
 /** A score as shown next to its IMDb or TMDB mark (one decimal); null hides the mark. */
 internal fun formatRatingScore(rating: Number?): String? =
-    rating?.toDouble()?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
+    rating?.toDouble()?.takeIf { it > 0.0 }?.let { String.format(Locale.getDefault(), "%.1f", it) }
 
 /**
  * One meta line: [parts] then the IMDb mark + [imdb], `meta` style in `onImage2`, separated by
@@ -293,7 +294,8 @@ internal fun MarqueeTechBadge(
             append(' ')
             withStyle(SpanStyle(color = tickColor)) { append(TICK) }
         },
-        style = NuvioTheme.textStyles.techBadge,
+        // Content direction: a Latin token with a number ("11.6 GB", "DV · HDR10+") keeps its order in RTL (Spec 198 F3).
+        style = NuvioTheme.textStyles.techBadge.forContent(),
         color = if (warn) tokens.warnText else NuvioPrimitives.white,
         maxLines = 1,
         modifier = modifier

@@ -71,6 +71,9 @@ data class EpgSnapshot(
     }
 }
 
+/** free-epg.de's "No Data" filler title: a gap in the guide, never a programme (Specs 67, 220 L13-04). */
+fun isNoDataTitle(title: String): Boolean = title.trim().equals("No Data", ignoreCase = true)
+
 private fun EpgProgramme.shifted(ms: Long): EpgProgramme =
     if (ms == 0L) this else copy(startMs = startMs + ms, stopMs = stopMs + ms)
 
@@ -81,7 +84,8 @@ private fun EpgProgramme.shifted(ms: Long): EpgProgramme =
  * relied on; only programmes inside the look-ahead window are kept, so memory follows the window,
  * not the file. Subset read: `channel{id, display-name, icon}`,
  * `programme{start, stop, channel, title, category, live}`. Programmes without `stop` are dropped
- * (both D5 sources carry it).
+ * (both D5 sources carry it), and so is "No Data" filler ([isNoDataTitle]). A bare `&` is read as text
+ * ([BareAmpersandInputStream]); any other malformed XML ends the parse, incomplete.
  *
  * [newParser] is `android.util.Xml::newPullParser` in the app; JVM tests pass kxml2's parser.
  * [maxProgrammesPerChannel] bounds each channel's in-window list: the default fits the now/next
@@ -127,7 +131,7 @@ class XmltvNowNextParser(
         try {
             val parser = newParser()
             runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
-            parser.setInput(openGuarded(input, maxInputBytes), null)
+            parser.setInput(BareAmpersandInputStream(openGuarded(input, maxInputBytes)), null)
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.END_TAG && parser.depth == 1) rootClosed = true
@@ -207,10 +211,11 @@ class XmltvNowNextParser(
         val replaceAt: Int? = when {
             start >= windowEnd -> -1 // earlier than the slot's after-window one: [unwantedLater] skipped the rest
             list.size < maxPerChannel -> -1
-            else -> list.indices.maxBy { list[it].startMs }.takeIf { list[it].startMs > start }.also { slot.capped = true }
+            else -> list.indices.maxBy { list[it].startMs }.takeIf { list[it].startMs > start }
         }
         if (replaceAt == null) {
-            skipElement(parser)
+            // Dropping filler is no loss; once capped, the title is not worth reading.
+            if (slot.capped) skipElement(parser) else slot.capped = !isNoDataTitle(readTitle(parser))
             return
         }
         var title: String? = null
@@ -229,6 +234,7 @@ class XmltvNowNextParser(
                 else -> skipElement(parser)
             }
         }
+        if (title != null && isNoDataTitle(title)) return
         val p = EpgProgramme(
             start, stop, title.orEmpty().let { t -> texts.getOrPut(t) { t } },
             category?.ifEmpty { null }?.let { c -> texts.getOrPut(c) { c } }, live
@@ -236,8 +242,25 @@ class XmltvNowNextParser(
         when {
             start >= windowEnd -> slot.afterWindow = p
             replaceAt == -1 -> list += p
-            else -> list[replaceAt] = p
+            else -> {
+                list[replaceAt] = p
+                slot.capped = true
+            }
         }
+    }
+
+    /** Consumes the current programme; its first title, or empty. */
+    private fun readTitle(parser: XmlPullParser): String {
+        var title: String? = null
+        val depth = parser.depth
+        while (true) {
+            val event = parser.next()
+            if (event == XmlPullParser.END_DOCUMENT) break
+            if (event == XmlPullParser.END_TAG && parser.depth == depth) break
+            if (event != XmlPullParser.START_TAG) continue
+            if (title == null && parser.name == "title") title = readText(parser) else skipElement(parser)
+        }
+        return title.orEmpty()
     }
 
     /**

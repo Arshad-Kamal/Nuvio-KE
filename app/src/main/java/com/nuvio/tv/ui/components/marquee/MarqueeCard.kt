@@ -49,6 +49,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 
 // Marquee card (spec §Components "Landscape card"): the focusable shell every Marquee screen's
 // cards share, plus the overlay pieces drawn inside it. Content (art, markers) is the caller's.
@@ -191,7 +192,7 @@ internal fun BoxScope.MarqueeCardTitle(
     val title: @Composable (Modifier) -> Unit = { modifier ->
         Text(
             text = text,
-            style = NuvioTheme.textStyles.cardLabel,
+            style = NuvioTheme.textStyles.cardLabel.forContent(),
             color = NuvioTheme.colors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -233,7 +234,7 @@ internal fun BoxScope.MarqueeCardBandFoot(
 internal fun MarqueeCardCaption(title: String, detail: String?, gap: Dp) {
     Text(
         text = title,
-        style = NuvioTheme.textStyles.cardLabel,
+        style = NuvioTheme.textStyles.cardLabel.forContent(),
         color = NuvioTheme.colors.TextPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

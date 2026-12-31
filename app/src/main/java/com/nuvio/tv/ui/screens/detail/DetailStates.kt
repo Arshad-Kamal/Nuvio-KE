@@ -70,22 +70,39 @@ private val BAND_TITLE_BAR = DpSize(300.dp, 16.dp)
 private const val CONTENT_ENTER_MS = 320
 
 /**
+ * The pick the loading page may draw. While the content filters [mayHide] the title, only over a backdrop handed over by a
+ * card, which was on screen: a hidden title opened from outside must not show its picture before it is judged (Spec 211 D3).
+ */
+internal fun loadingPick(handedOver: String?, picked: String?, mayHide: Boolean): String? =
+    picked.takeUnless { mayHide && handedOver.isNullOrBlank() }
+
+/**
  * Detail loading state: the backdrop handed over from Home ([backdropUrl], cropped and
  * scrimmed as the first frame) under a static skeleton in the first-frame geometry: the info
  * column (eyebrow, title, meta, MDBList's ratings line when [ratingsLine] (Spec 105 C1, reserved), source line,
  * 3 description lines (2 with [ratingsLine], D27), credit, primary + 3 glass buttons), then the episodes band (title bar + 208x117 cards).
- * Black without a backdrop.
+ * Black without a backdrop. [pickedBackdrop]: the viewer's pick for this title (Spec 211), drawn instead.
  */
 @Composable
-internal fun DetailLoadingState(backdropUrl: String?, modifier: Modifier = Modifier, ratingsLine: Boolean = false) {
+internal fun DetailLoadingState(
+    backdropUrl: String?,
+    modifier: Modifier = Modifier,
+    ratingsLine: Boolean = false,
+    pickedBackdrop: String? = null
+) {
     val marquee = NuvioTheme.marquee
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(NuvioPrimitives.black)
     ) {
-        if (!backdropUrl.isNullOrBlank()) {
-            MarqueeBackdropImage(url = backdropUrl, focal = DETAIL_FOCAL, modifier = Modifier.fillMaxSize())
+        if (!backdropUrl.isNullOrBlank() || pickedBackdrop != null) {
+            MarqueeBackdropImage(
+                url = backdropUrl?.takeIf { it.isNotBlank() },
+                focal = DETAIL_FOCAL,
+                modifier = Modifier.fillMaxSize(),
+                pickedUrl = pickedBackdrop
+            )
             MarqueeScrims(
                 leftStops = marquee.scrimLeftDetailStops,
                 bottomStops = marquee.scrimBottomDetailStops,
@@ -172,12 +189,13 @@ internal fun DetailContentEnter(
     animate: Boolean,
     backdropUrl: String?,
     ratingsLine: Boolean = false,
+    pickedBackdrop: String? = null,
     content: @Composable () -> Unit
 ) {
     val alpha = remember { Animatable(if (animate) 0f else 1f) }
     val entering by remember { derivedStateOf { alpha.value < 1f } }
     LaunchedEffect(alpha) { alpha.animateTo(1f, tween(CONTENT_ENTER_MS)) }
-    if (entering) DetailLoadingState(backdropUrl = backdropUrl, ratingsLine = ratingsLine)
+    if (entering) DetailLoadingState(backdropUrl = backdropUrl, ratingsLine = ratingsLine, pickedBackdrop = pickedBackdrop)
     Box(
         modifier = Modifier
             .fillMaxSize()

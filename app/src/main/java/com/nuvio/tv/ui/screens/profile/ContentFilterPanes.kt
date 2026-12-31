@@ -47,6 +47,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -54,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
@@ -95,7 +97,7 @@ private const val ADD_LINE_MAX = 300
 
 /**
  * The frame of an editable pane (stages 3, 4, 4b): the pane's box, its [content] scrolled to
- * whatever holds focus, and [foot] pinned at its bottom. Left out of it returns to [backTo] (the list
+ * whatever holds focus ([scrolls] false: the content holds its own list), and [foot] pinned at its bottom. Left out of it returns to [backTo] (the list
  * row); Up / Down / Right past its edges stay in it. [onFocusChanged] reports whether focus is inside
  * (Back then returns to the row).
  */
@@ -104,9 +106,13 @@ internal fun EditablePane(
     backTo: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
     foot: @Composable () -> Unit,
+    scrolls: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(PANE_RADIUS)
+    // The rows sit at the pane's start side: Left reaches them, Right in RTL (Spec 192 D13).
+    val toRows = if (LocalLayoutDirection.current == LayoutDirection.Rtl) FocusDirection.Right else FocusDirection.Left
+    val away = if (toRows == FocusDirection.Left) FocusDirection.Right else FocusDirection.Left
     Column(
         modifier = Modifier
             .padding(start = PANE_START, top = BODY_TOP, end = PAGE_END, bottom = PANE_BOTTOM)
@@ -119,8 +125,8 @@ internal fun EditablePane(
                 // Only D-pad moves are held in; a programmatic request (Back, Create, Delete) reports Enter.
                 onExit = {
                     when (requestedFocusDirection) {
-                        FocusDirection.Left -> backTo.requestFocus()
-                        FocusDirection.Up, FocusDirection.Down, FocusDirection.Right -> cancelFocusChange()
+                        toRows -> backTo.requestFocus()
+                        FocusDirection.Up, FocusDirection.Down, away -> cancelFocusChange()
                         else -> Unit
                     }
                 }
@@ -132,7 +138,7 @@ internal fun EditablePane(
         // The content takes all the height the foot leaves (a weighted spacer beside it would halve
         // it: 117 F10, the preview picker showed only Off) and pins the foot at the bottom.
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            modifier = Modifier.weight(1f).then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
             verticalArrangement = Arrangement.spacedBy(PANE_GAP),
             content = content
         )

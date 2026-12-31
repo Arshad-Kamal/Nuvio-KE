@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.stream
 
 import com.nuvio.tv.core.util.TtffTrace
+import com.nuvio.tv.core.util.appLanguageContext
 import com.nuvio.tv.core.util.extractReleaseYear
 import android.content.Context
 import android.util.Log
@@ -62,10 +63,12 @@ import com.nuvio.tv.core.util.parseRuntimeMinutes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +84,7 @@ import javax.inject.Inject
 
 private const val TAG = "StreamScreenViewModel"
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
+private const val P2P_SETTING_WAIT_MS = 2_000L
 
 @HiltViewModel
 class StreamScreenViewModel @Inject constructor(
@@ -130,10 +134,10 @@ class StreamScreenViewModel @Inject constructor(
     private var badgedAddonNames: Set<String> = emptySet()
 
     private val embeddedStreamGroupName: String by lazy {
-        context.getString(R.string.stream_embedded_group)
+        context.appLanguageContext().getString(R.string.stream_embedded_group)
     }
     private val embeddedStreamFallbackName: String by lazy {
-        context.getString(R.string.stream_embedded_fallback_name)
+        context.appLanguageContext().getString(R.string.stream_embedded_fallback_name)
     }
 
     private val videoId: String = savedStateHandle["videoId"] ?: ""
@@ -164,6 +168,7 @@ class StreamScreenViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         StreamScreenUiState(
             videoId = videoId,
+            contentId = contentId ?: videoId,
             contentType = contentType,
             title = title,
             poster = poster,
@@ -219,7 +224,18 @@ class StreamScreenViewModel @Inject constructor(
         .map { it.p2pEnabled }
         .distinctUntilChanged()
 
-    fun enableP2p() = torrentSettings.setP2pEnabled(true)
+    /**
+     * Turns P2P on, then runs [onEnabled] once the setting reads on: the torrent start checks it again
+     * (`TorrentService.startStream`) and would refuse a play that beat the write (Spec 219 L8-06). A
+     * write that never lands runs it too: that check then says why nothing plays.
+     */
+    fun enableP2p(onEnabled: () -> Unit) {
+        torrentSettings.setP2pEnabled(true)
+        viewModelScope.launch {
+            withTimeoutOrNull(P2P_SETTING_WAIT_MS) { p2pEnabled.first { it } }
+            onEnabled()
+        }
+    }
 
     private inline fun updateUiStateIfChanged(
         transform: (StreamScreenUiState) -> StreamScreenUiState
@@ -408,6 +424,11 @@ class StreamScreenViewModel @Inject constructor(
                     )
                 }
             }
+            StreamScreenEvent.OnP2pDeclined -> {
+                // First, so the resumed search cannot auto-play.
+                onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                resumeIncompleteLoad()
+            }
             StreamScreenEvent.OnRefresh -> {
                 updateUiStateIfChanged {
                     // The rows clear until the refresh lands; the hidden set stays, so a pick or a
@@ -427,14 +448,17 @@ class StreamScreenViewModel @Inject constructor(
                 hostInForeground.value = true
                 refreshLastPlayed()
                 refreshFailureMarks()
-                // Reattach to the repository-owned session if playback stopped
-                // this screen's collector (or its capped-session fill, see
-                // cancelStreamsLoad) before every source finished.
-                if (!streamLoadCompleted && streamLoadJob == null) {
-                    loadStreams()
-                }
+                resumeIncompleteLoad()
             }
         }
+    }
+
+    /**
+     * Reattaches to the repository-owned session if a pick stopped this screen's collector (or its
+     * capped-session fill, see [cancelStreamsLoad]) before every source finished.
+     */
+    private fun resumeIncompleteLoad() {
+        if (!streamLoadCompleted && streamLoadJob == null) loadStreams()
     }
 
     fun cancelStreamsLoad() {
@@ -543,7 +567,7 @@ class StreamScreenViewModel @Inject constructor(
                         showDirectAutoPlayOverlay = true,
                         autoPlayDecided = true,
                         directAutoPlayMessage = if (playerSettings.showPlayerLoadingStatus) {
-                            context.getString(R.string.stream_finding_source)
+                            context.appLanguageContext().getString(R.string.stream_finding_source)
                         } else {
                             null
                         }
@@ -663,10 +687,19 @@ class StreamScreenViewModel @Inject constructor(
                 softwareOnly = softwareOnly
             )
 
+            // Spec 219 L8-08: a reload over a list that is already up keeps the groups of addons that
+            // have not answered this load yet, so Back from a film does not shrink the list to the
+            // fastest addon and lose the played row. Emptied when the search ends (dropCarriedGroups).
+            var carriedGroups: List<AddonStreams> = if (forceRefresh) emptyList() else _uiState.value.addonStreams
+            // The limit's hidden set over this load's answers, as the last applySuccess derived it.
+            var answeredHiddenKeys: Set<String> = emptySet()
+
             fun applySuccess(addonStreamGroups: List<AddonStreams>, isAllLoaded: Boolean) {
                 val applyT0 = SystemClock.elapsedRealtime()
+                val answeredNames = addonStreamGroups.mapTo(HashSet()) { it.addonName }
+                val stillCarried = carriedGroups.filter { it.addonName !in answeredNames }
                 val orderedAddonStreams = StreamAutoPlaySelector.orderAddonStreams(
-                    addonStreamGroups,
+                    addonStreamGroups + stillCarried,
                     installedAddonOrder
                 )
                 val applyOrderMs = SystemClock.elapsedRealtime() - applyT0
@@ -705,7 +738,18 @@ class StreamScreenViewModel @Inject constructor(
                 // chance to return higher-quality streams before the selector
                 // picks from whatever is available.
                 val shouldAutoSelect = !autoPlayHandledForSession && !resolvedAutoPlayTarget && isAllLoaded
-                val autoPlayInputs = inputsFor(hidden.keys)
+                // Auto-play ranks this load's answers only: a carried row's link may have expired.
+                val candidates = if (stillCarried.isEmpty()) {
+                    allStreams
+                } else {
+                    mergedAddonStreams.filter { it.addonName in answeredNames }.flatMap { it.streams }
+                }
+                answeredHiddenKeys = if (stillCarried.isEmpty()) {
+                    hidden.keys
+                } else {
+                    hiddenVerdictsFor(candidates, _uiState.value.runtime).keys
+                }
+                val autoPlayInputs = inputsFor(answeredHiddenKeys)
                 // R2: the rank normally happened here, on Main.immediate, and
                 // measured 398/341/379/367 ms across four runs (24 Jul 2026),
                 // 94% of it inside ReleaseFactsParser.factsFor. The
@@ -729,7 +773,7 @@ class StreamScreenViewModel @Inject constructor(
                             inputs = autoPlayInputs,
                             installedAddonOrder = installedAddonOrder
                         ),
-                        streams = allStreams
+                        streams = candidates
                     )
                     when (outcome) {
                         is SelectionOutcome.Hit -> {
@@ -742,7 +786,7 @@ class StreamScreenViewModel @Inject constructor(
                         }
                         is SelectionOutcome.Live -> {
                             val live = AutoPlaySelection.select(
-                                streams = allStreams,
+                                streams = candidates,
                                 inputs = autoPlayInputs
                             )
                             android.util.Log.i(
@@ -787,7 +831,7 @@ class StreamScreenViewModel @Inject constructor(
                         availableAddons = availableAddons,
                         sourceChips = mergeSourceChipStatuses(
                             existing = _uiState.value.sourceChips,
-                            succeededNames = mergedAddonStreams.map { it.addonName }
+                            succeededNames = mergedAddonStreams.map { it.addonName }.filter { it in answeredNames }
                         ),
                         // Preserve an already-resolved stream: the post-collect
                         // "isAllLoaded=true" pass re-runs the selector with
@@ -806,28 +850,51 @@ class StreamScreenViewModel @Inject constructor(
                 scheduleStreamBadgePresentation(mergedAddonStreams)
             }
 
-            if (shouldAttemptEmbeddedMetaStreamLookup(contentId, contentType, streamRequestId)) {
-                getEmbeddedStreamsFromMeta()?.let { embeddedAddonStreams ->
-                    Log.d(
-                        TAG,
-                        "Using embedded video streams for videoId=$videoId count=${embeddedAddonStreams.streams.size}"
-                    )
-                    applySuccess(listOf(embeddedAddonStreams), isAllLoaded = true)
-                    markSourcesFound()
-                    updateSourceChipsForEmbedded(embeddedAddonStreams.addonName)
-                    if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget) {
-                        directAutoPlayFlowEnabledForSession = false
-                        updateUiStateIfChanged {
-                            it.copy(
-                                isDirectAutoPlayFlow = false,
-                                showDirectAutoPlayOverlay = false,
-                                directAutoPlayMessage = null
-                            )
+            /**
+             * The search ended with [results]: carried groups it did not bring back leave the list,
+             * and their chips end as failed.
+             */
+            fun dropCarriedGroups(results: List<AddonStreams>) {
+                val answeredNames = results.mapTo(HashSet()) { it.addonName }
+                val dropped = carriedGroups.map { it.addonName }.filterNot { it in answeredNames }
+                carriedGroups = emptyList()
+                if (dropped.isEmpty()) return
+                updateUiStateIfChanged { state ->
+                    state.copy(
+                        sourceChips = state.sourceChips.map { chip ->
+                            if (chip.name in dropped) chip.copy(status = SourceChipStatus.LOADING) else chip
                         }
-                    }
-                    return@launch
+                    )
                 }
+                applySuccess(results, isAllLoaded = false)
             }
+
+            /** Shows the streams the meta's own video carries; false when it has none. */
+            suspend fun showEmbeddedStreams(): Boolean {
+                val embeddedAddonStreams = getEmbeddedStreamsFromMeta() ?: return false
+                carriedGroups = emptyList()
+                Log.d(
+                    TAG,
+                    "Using embedded video streams for videoId=$videoId count=${embeddedAddonStreams.streams.size}"
+                )
+                applySuccess(listOf(embeddedAddonStreams), isAllLoaded = true)
+                markSourcesFound()
+                updateSourceChipsForEmbedded(embeddedAddonStreams.addonName)
+                if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget) {
+                    directAutoPlayFlowEnabledForSession = false
+                    updateUiStateIfChanged {
+                        it.copy(
+                            isDirectAutoPlayFlow = false,
+                            showDirectAutoPlayOverlay = false,
+                            directAutoPlayMessage = null
+                        )
+                    }
+                }
+                return true
+            }
+
+            val embeddedLookup = embeddedMetaStreamLookup(contentId, contentType, streamRequestId)
+            if (embeddedLookup == EmbeddedLookup.BEFORE_SEARCH && showEmbeddedStreams()) return@launch
 
             val alreadySucceededNames = if (forceRefresh) {
                 emptySet()
@@ -910,10 +977,10 @@ class StreamScreenViewModel @Inject constructor(
                                 )
                                 val allStreams = orderedStreams.flatMap { it.streams }
                                 // The set applySuccess just derived over this same data (limitKey
-                                // ignores its badge merge): the list and this select share it.
+                                // ignores its badge merge).
                                 val earlyMatch = AutoPlaySelection.select(
                                     streams = allStreams,
-                                    inputs = inputsFor(_uiState.value.listView.hiddenVerdicts.keys),
+                                    inputs = inputsFor(answeredHiddenKeys),
                                     bingeGroupOnly = true
                                 )
                                 if (earlyMatch != null) {
@@ -928,10 +995,15 @@ class StreamScreenViewModel @Inject constructor(
                                 }
                             }
                         }
-                        is NetworkResult.Error -> {
+                        is NetworkResult.Error -> if (
+                            embeddedLookup != EmbeddedLookup.IF_SEARCH_EMPTY || lastSuccessData != null ||
+                            !showEmbeddedStreams()
+                        ) {
                             if (directAutoPlayFlowEnabledForSession) {
                                 directAutoPlayFlowEnabledForSession = false
                             }
+                            // Before the error: applySuccess clears it.
+                            dropCarriedGroups(lastSuccessData.orEmpty())
                             updateUiStateIfChanged {
                                 it.copy(
                                     isLoading = false,
@@ -974,24 +1046,31 @@ class StreamScreenViewModel @Inject constructor(
                 val hasLoadingChips = _uiState.value.sourceChips.any {
                     it.status == SourceChipStatus.LOADING
                 }
-                if (hasLoadingChips &&
+                val hasCarriedGroups = carriedGroups.any { carried ->
+                    lastSuccessData.orEmpty().none { it.addonName == carried.addonName }
+                }
+                if ((hasLoadingChips || hasCarriedGroups) &&
                     com.nuvio.tv.core.stream.StreamPrefetchCache.capHitFor(
                         contentType, streamRequestId, season, episode
                     )
                 ) {
                     sessionFillJob?.cancel()
                     sessionFillJob = viewModelScope.launch {
+                        var filled = lastSuccessData
                         streamRepository.getStreamsFromAllAddons(
                             contentType, streamRequestId, season, episode
                         ).collect { fillResult ->
                             if (fillResult is NetworkResult.Success) {
+                                filled = fillResult.data
                                 warmReleaseFacts(fillResult.data)
                                 applySuccess(fillResult.data, isAllLoaded = false)
                             }
                         }
+                        filled?.let { dropCarriedGroups(it) }
                         markRemainingSourceChipsAsError()
                     }
                 } else {
+                    lastSuccessData?.let { dropCarriedGroups(it) }
                     markRemainingSourceChipsAsError()
                 }
                 if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget) {
@@ -1403,12 +1482,13 @@ class StreamScreenViewModel @Inject constructor(
         if (playbackInfo.hasTarget) cancelStreamsLoad()
 
         val url = playbackInfo.url
+        // NonCancellable: auto-play leaves this screen at once, and the write must survive it (Spec 204 X1-04).
         if (stream.usenet != null) {
             // Spec 163 D26: a Usenet target is never saved for reuse (its handle dies with the process; Z13), and the
             // title's saved link goes, so Reuse last link does not jump back to a source the user moved away from.
-            pendingCacheSaveJob = viewModelScope.launch { streamLinkCacheDataStore.evict(streamCacheKey) }
+            pendingCacheSaveJob = viewModelScope.launch(NonCancellable) { streamLinkCacheDataStore.evict(streamCacheKey) }
         } else if (!url.isNullOrBlank() && !playbackInfo.isExternal) {
-            pendingCacheSaveJob = viewModelScope.launch {
+            pendingCacheSaveJob = viewModelScope.launch(NonCancellable) {
                 streamLinkCacheDataStore.save(
                     contentKey = streamCacheKey,
                     url = url,
@@ -1424,10 +1504,6 @@ class StreamScreenViewModel @Inject constructor(
             }
         }
         return playbackInfo
-    }
-
-    suspend fun awaitStreamLinkCacheSave() {
-        pendingCacheSaveJob?.join()
     }
 
     /**
@@ -1477,21 +1553,29 @@ internal fun resolveStreamRequestId(routeStreamRequestId: String?, videoId: Stri
 internal fun streamLinkCacheKey(contentType: String, videoId: String): String =
     "${contentType.lowercase()}|$videoId"
 
+/** When the streams embedded in the meta's own videos are looked for. */
+internal enum class EmbeddedLookup { NEVER, BEFORE_SEARCH, IF_SEARCH_EMPTY }
+
 /**
- * Whether to look for streams embedded in the meta's own videos before scraping: always
- * for type "other", otherwise when the requested video is not an episode id of the meta
- * (e.g. a defaultVideoId or channel video). Compares [streamRequestId] because that is the
- * id the embedded lookup matches the meta's videos against.
+ * Looks before the search for type "other", and when the requested video is not an id of the meta (e.g. a
+ * defaultVideoId or channel video). An ordinary episode or film never waits for the meta (Spec 204 L8-04); under a
+ * prefixed id (`kitsu:1:4`, `tmdb:603`) an empty search still looks, for an add-on that serves its streams only in
+ * its meta. Compares [streamRequestId] because that is the id the lookup matches the meta's videos against.
  */
-internal fun shouldAttemptEmbeddedMetaStreamLookup(
+internal fun embeddedMetaStreamLookup(
     contentId: String?,
     contentType: String,
     streamRequestId: String
-): Boolean {
-    val metaId = contentId?.takeIf { it.isNotBlank() } ?: return false
-    if (contentType.isBlank()) return false
-    if (contentType.equals("other", ignoreCase = true)) return true
-    return !metaId.equals(streamRequestId.substringBefore(":"), ignoreCase = true)
+): EmbeddedLookup {
+    val metaId = contentId?.takeIf { it.isNotBlank() } ?: return EmbeddedLookup.NEVER
+    if (contentType.isBlank()) return EmbeddedLookup.NEVER
+    val belongsToMeta = streamRequestId.equals(metaId, ignoreCase = true) ||
+        streamRequestId.startsWith("$metaId:", ignoreCase = true)
+    return when {
+        contentType.equals("other", ignoreCase = true) || !belongsToMeta -> EmbeddedLookup.BEFORE_SEARCH
+        ':' in metaId -> EmbeddedLookup.IF_SEARCH_EMPTY
+        else -> EmbeddedLookup.NEVER
+    }
 }
 
 data class StreamPlaybackInfo(

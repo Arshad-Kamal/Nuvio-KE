@@ -210,7 +210,7 @@ public class MatroskaExtractor implements Extractor {
   private static final int BLOCK_STATE_DATA = 2;
 
   // Bounds for the early DTS mime scan that peeks ahead right after the Tracks element.
-  private static final int MAX_EARLY_DTS_SCAN_BYTES = 8 * 1024 * 1024;
+  private static final int MAX_EARLY_DTS_SCAN_BYTES = 4 * 1024 * 1024;
   private static final int MAX_EARLY_DTS_FRAME_BYTES = 256 * 1024;
   private static final int MAX_EBML_HEADER_SIZE = 12; // 4-byte id + 8-byte data size.
   // Cues up to this size are read in one go and walked in memory (see readWholeCues), which holds
@@ -611,6 +611,8 @@ public class MatroskaExtractor implements Extractor {
   // Scratch for the one-shot early DTS peek scan; grows on demand up to the scan budget and is
   // released when the scan ends (it can reach several MB).
   private byte[] earlyDtsScanBuffer = Util.EMPTY_BYTE_ARRAY;
+  // Bytes of earlyDtsScanBuffer already peeked: peekFully continues from the peek position.
+  private int earlyDtsScanFilled;
 
   // The track corresponding to the current TrackEntry element, or null.
   @Nullable private Track currentTrack;
@@ -2876,11 +2878,12 @@ public class MatroskaExtractor implements Extractor {
       return;
     }
     try {
-      scanElementSequence(input, 0, MAX_EARLY_DTS_SCAN_BYTES);
+      scanForDtsBlocks(input);
     } catch (IOException | RuntimeException e) {
       Log.w(TAG, "Early DTS analysis aborted, keeping provisional mime: " + e.getMessage());
     } finally {
       earlyDtsScanBuffer = Util.EMPTY_BYTE_ARRAY;
+      earlyDtsScanFilled = 0;
       try {
         input.resetPeekPosition();
       } catch (RuntimeException ignored) {
@@ -2891,14 +2894,27 @@ public class MatroskaExtractor implements Extractor {
 
   private boolean hasWaitingDtsTrack() {
     for (int i = 0; i < tracks.size(); i++) {
-      if (tracks.valueAt(i).waitingForDtsAnalysis) {
+      if (awaitsEarlyDtsScan(tracks.valueAt(i))) {
         return true;
       }
     }
     return false;
   }
 
+  /**
+   * Whether the scan can read {@code track}'s frames as they sit in the file. Compressed,
+   * header-stripped and encrypted ones it cannot: those wait for {@link #writeSampleData}.
+   */
+  private static boolean awaitsEarlyDtsScan(Track track) {
+    return track.waitingForDtsAnalysis
+        && !track.hasContentEncryption
+        && track.contentCompressionAlgorithm == CONTENT_COMPRESSION_NONE;
+  }
+
   private boolean ensureScanBytes(ExtractorInput input, int length) throws IOException {
+    if (length <= earlyDtsScanFilled) {
+      return true;
+    }
     if (earlyDtsScanBuffer.length < length) {
       int newSize = max(earlyDtsScanBuffer.length, 64 * 1024);
       while (newSize < length) {
@@ -2906,17 +2922,23 @@ public class MatroskaExtractor implements Extractor {
       }
       earlyDtsScanBuffer = Arrays.copyOf(earlyDtsScanBuffer, newSize);
     }
-    return input.peekFully(earlyDtsScanBuffer, 0, length, true);
+    if (!input.peekFully(
+        earlyDtsScanBuffer, earlyDtsScanFilled, length - earlyDtsScanFilled, true)) {
+      return false;
+    }
+    earlyDtsScanFilled = length;
+    return true;
   }
 
   /**
-   * Walks a sequence of EBML elements starting at {@code cursor} (a peek offset), descending
-   * into clusters and block groups and analyzing blocks of DTS tracks. Stops at {@code
-   * sequenceEnd}, at the scan budget, or once every DTS track has been analyzed.
+   * Walks the EBML elements after the Tracks element (offsets are peek offsets), stepping into
+   * clusters and block groups and analyzing blocks of DTS tracks. Flat, not recursive: how deep the
+   * file nests is not to be trusted. Stops at the scan budget, or once every DTS track has been
+   * analyzed.
    */
-  private void scanElementSequence(ExtractorInput input, int cursor, int sequenceEnd)
-      throws IOException {
-    while (cursor < sequenceEnd && hasWaitingDtsTrack()) {
+  private void scanForDtsBlocks(ExtractorInput input) throws IOException {
+    int cursor = 0;
+    while (cursor < MAX_EARLY_DTS_SCAN_BYTES && hasWaitingDtsTrack()) {
       if (!ensureScanBytes(input, cursor + MAX_EBML_HEADER_SIZE)) {
         return;
       }
@@ -2930,27 +2952,22 @@ public class MatroskaExtractor implements Extractor {
       if (sizeLength == 0) {
         return;
       }
+      int dataStart = sizeOffset + sizeLength;
+      if (id == ID_CLUSTER || id == ID_BLOCK_GROUP) {
+        cursor = dataStart;
+        continue;
+      }
       long dataSize = readEbmlVintValue(sizeOffset, sizeLength);
       boolean unknownSize = dataSize == (1L << (7 * sizeLength)) - 1;
-      int dataStart = sizeOffset + sizeLength;
-      long dataEndLong = unknownSize ? Long.MAX_VALUE : (long) dataStart + dataSize;
-      int dataEnd = dataEndLong > sequenceEnd ? sequenceEnd : (int) dataEndLong;
-
-      if (id == ID_CLUSTER || id == ID_BLOCK_GROUP) {
-        scanElementSequence(input, dataStart, dataEnd);
-        cursor = unknownSize ? sequenceEnd : dataEnd;
-      } else if (id == ID_SIMPLE_BLOCK || id == ID_BLOCK) {
-        analyzeDtsBlock(input, dataStart, dataEnd);
-        if (unknownSize) {
-          return;
-        }
-        cursor = dataEnd;
-      } else {
-        if (unknownSize) {
-          return;
-        }
-        cursor = dataEnd;
+      if (unknownSize || dataStart + dataSize > MAX_EARLY_DTS_SCAN_BYTES) {
+        // A block cut by the budget could hide its extension substream: left to the first sample.
+        return;
       }
+      int dataEnd = (int) (dataStart + dataSize);
+      if (id == ID_SIMPLE_BLOCK || id == ID_BLOCK) {
+        analyzeDtsBlock(input, dataStart, dataEnd);
+      }
+      cursor = dataEnd;
     }
   }
 
@@ -2969,7 +2986,7 @@ public class MatroskaExtractor implements Extractor {
     }
     int trackNumber = (int) readEbmlVintValue(dataStart, trackNumberLength);
     Track track = tracks.get(trackNumber);
-    if (track == null || !track.waitingForDtsAnalysis) {
+    if (track == null || !awaitsEarlyDtsScan(track)) {
       return;
     }
     int pos = dataStart + trackNumberLength;
@@ -2979,35 +2996,41 @@ public class MatroskaExtractor implements Extractor {
     int flags = earlyDtsScanBuffer[pos + 2] & 0xFF;
     pos += 3; // Skip the 2-byte timecode and the flags byte.
     switch ((flags & 0x06) >> 1) {
-      case 1: { // Xiph lacing.
+      // Every frame but the last has a size, all of them before the first frame's data.
+      case LACING_XIPH: {
         if (pos >= dataEnd) {
           return;
         }
-        int laces = earlyDtsScanBuffer[pos++] & 0xFF;
-        for (int i = 0; i < laces && pos < dataEnd; i++) {
-          while (pos < dataEnd && (earlyDtsScanBuffer[pos] & 0xFF) == 0xFF) {
-            pos++;
+        int sizes = earlyDtsScanBuffer[pos++] & 0xFF;
+        for (int i = 0; i < sizes; i++) {
+          int sizeByte;
+          do {
+            if (pos >= dataEnd || !ensureScanBytes(input, pos + 1)) {
+              return;
+            }
+            sizeByte = earlyDtsScanBuffer[pos++] & 0xFF;
+          } while (sizeByte == 0xFF);
+        }
+        break;
+      }
+      case LACING_EBML: {
+        if (pos >= dataEnd) {
+          return;
+        }
+        int sizes = earlyDtsScanBuffer[pos++] & 0xFF;
+        for (int i = 0; i < sizes; i++) {
+          if (pos >= dataEnd || !ensureScanBytes(input, pos + 1)) {
+            return;
           }
-          pos++;
+          int sizeLength = ebmlVintLength(earlyDtsScanBuffer[pos] & 0xFF);
+          if (sizeLength == 0) {
+            return;
+          }
+          pos += sizeLength;
         }
         break;
       }
-      case 2: { // EBML lacing.
-        if (pos >= dataEnd) {
-          return;
-        }
-        pos++; // Lace count.
-        if (pos >= dataEnd) {
-          return;
-        }
-        int firstSizeLength = ebmlVintLength(earlyDtsScanBuffer[pos] & 0xFF);
-        if (firstSizeLength == 0) {
-          return;
-        }
-        pos += firstSizeLength; // First frame's signed size; frame data follows.
-        break;
-      }
-      case 3: { // Fixed-size lacing.
+      case LACING_FIXED_SIZE: {
         if (pos >= dataEnd) {
           return;
         }

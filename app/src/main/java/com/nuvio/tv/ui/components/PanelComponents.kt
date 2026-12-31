@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import com.nuvio.tv.ui.theme.forContent
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -199,6 +201,37 @@ internal fun PanelActionRow(
 }
 
 /**
+ * [title] then [detail] on one line, bottoms aligned, 8 dp apart, when the detail fits whole in the room the title
+ * leaves; else the detail goes under the title at the full width, wrapping as it needs (Spec 192 D19 W1).
+ */
+@Composable
+private fun TitleThenDetail(title: @Composable () -> Unit, detail: @Composable () -> Unit) {
+    Layout(contents = listOf(title, detail)) { (titleMeasurables, detailMeasurables), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val titlePlaced = titleMeasurables.single().measure(loose)
+        val gap = TITLE_DETAIL_GAP.roundToPx()
+        val room = loose.maxWidth - titlePlaced.width - gap
+        val detailMeasurable = detailMeasurables.single()
+        if (room > 0 && detailMeasurable.maxIntrinsicWidth(loose.maxHeight) <= room) {
+            val detail = detailMeasurable.measure(loose.copy(maxWidth = room))
+            val height = maxOf(titlePlaced.height, detail.height)
+            layout(titlePlaced.width + gap + detail.width, height) {
+                titlePlaced.placeRelative(0, height - titlePlaced.height)
+                detail.placeRelative(titlePlaced.width + gap, height - detail.height)
+            }
+        } else {
+            val detail = detailMeasurable.measure(loose)
+            layout(maxOf(titlePlaced.width, detail.width), titlePlaced.height + detail.height) {
+                titlePlaced.placeRelative(0, 0)
+                detail.placeRelative(0, titlePlaced.height)
+            }
+        }
+    }
+}
+
+private val TITLE_DETAIL_GAP = 8.dp
+
+/**
  * Shared two-line selection row: the player panels (audio, subtitles, speed, chapters) and the
  * compact pickers (filter, catalog, player choice, library lists).
  *
@@ -211,7 +244,8 @@ internal fun PanelActionRow(
  * Focus drives both the pill fill and the content colour from a single [isFocused]
  * state (the AvatarPickerGrid idiom), so background and text animate together and
  * there is no white-on-white frame during fast D-pad scrolling. [titleEnd] sits at the row's end,
- * or right after the title with [titleEndInline] (the Discover catalog picker's addon name).
+ * or right after the title with [titleEndInline] (the Discover catalog picker's addon name), under it when it would
+ * be cut there (picker descriptions, Spec 192 W1).
  * [subtitleMark] ends the subtitle in [markColor], semibold (the Audio panel's output mode, data st11),
  * or leads it with [markLeading] (the Subtitles panel's "Matches your file", st12). [titleTag] is a
  * small outlined tag right after the title (SDH, st12); [subtitleTags] are the same tags after the
@@ -250,6 +284,8 @@ internal fun PlayerPanelRow(
     destructive: Boolean = false,
     enabled: Boolean = true,
     titleFontFamily: FontFamily? = null,
+    /** True when [title] is a track or file label rather than our own string ([forContent]). */
+    titleIsContent: Boolean = false,
     subtitleMaxLines: Int = 1,
     leading: (@Composable () -> Unit)? = null,
     selectedFill: Boolean = true,
@@ -311,15 +347,11 @@ internal fun PlayerPanelRow(
     ) {
         leading?.invoke()
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                // Inline: the title keeps its width and titleEnd ellipsizes into what is left.
-                Row(
-                    modifier = if (titleEndInline) Modifier else Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            val titleRow: @Composable (Modifier) -> Unit = { rowModifier ->
+                Row(modifier = rowModifier, verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.let { if (titleIsContent) it.forContent() else it },
                         color = titleColor,
                         fontFamily = titleFontFamily,
                         maxLines = 1,
@@ -330,21 +362,31 @@ internal fun PlayerPanelRow(
                         PanelRowTag(text = titleTag, color = titleColor, focused = isFocused, modifier = Modifier.padding(start = 6.dp))
                     }
                 }
-                if (!titleEnd.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = titleEnd,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = subtitleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        // At the end it is capped so a long (addon-supplied) name leaves the title room.
-                        modifier = if (titleEndInline) {
-                            Modifier.weight(1f, fill = false)
-                        } else {
-                            Modifier.widthIn(max = 120.dp)
-                        }
-                    )
+            }
+            if (titleEndInline && !titleEnd.isNullOrBlank()) {
+                // Inline: the detail follows the title, or drops under it in full when it would be cut
+                // (Spec 192 D19 W1; the Live TV View picker's descriptions, the Simkl lists picker's note).
+                TitleThenDetail(
+                    title = { titleRow(Modifier) },
+                    detail = {
+                        Text(text = titleEnd, style = MaterialTheme.typography.bodySmall, color = subtitleColor)
+                    }
+                )
+            } else {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    titleRow(Modifier.weight(1f))
+                    if (!titleEnd.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.width(TITLE_DETAIL_GAP))
+                        Text(
+                            text = titleEnd,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = subtitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            // At the end it is capped so a long (addon-supplied) name leaves the title room.
+                            modifier = Modifier.widthIn(max = 120.dp)
+                        )
+                    }
                 }
             }
             val subtitleText = subtitle?.takeIf { it.isNotBlank() }
@@ -454,10 +496,12 @@ private const val DISABLED_ROW_ALPHA = 0.45f
  * (glass circles, focused = white) on one line, [helper] under. [enabled] false dims the value and
  * both steppers (a control that does not apply, e.g. gain during passthrough); a stepper at its
  * limit ([canDecrease]/[canIncrease] false) dims alone and leaves focus. The caller owns the focus
- * graph ([minusLeft]/[plusLeft], [up]/[down]; `FocusRequester.Default` = default search). Hold: [onDecreaseHold]/
+ * graph ([minusStart]/[plusStart], [up]/[down]; `FocusRequester.Default` = default search; start/end
+ * follow the layout, so the mirrored RTL row keeps its key moves, Spec 192 D13). Hold: [onDecreaseHold]/
  * [onIncreaseHold] tick while OK is held (see [runHoldRepeat]); the pair shares one [HoldState].
  * Spec 172 S3: [decreaseIcon]/[increaseIcon] swap the -/+ (the Font row's ‹ ›), [valueStyle] and
- * [valueMinWidth]/[valueMaxWidth] the value's look (past the max it ends in an ellipsis); [secondary] = a sub-line of the row above (see [PanelAdjustRow]).
+ * [valueMinWidth]/[valueMaxWidth] the value's look (past the max it ends in an ellipsis); [secondary] = a sub-line of the row above,
+ * [labelColor], [labelStyle] and [padding]: see [PanelAdjustRow].
  */
 @Composable
 internal fun PanelStepperRow(
@@ -472,8 +516,8 @@ internal fun PanelStepperRow(
     modifier: Modifier = Modifier,
     helper: String? = null,
     enabled: Boolean = true,
-    minusLeft: FocusRequester = FocusRequester.Default,
-    plusLeft: FocusRequester = FocusRequester.Default,
+    minusStart: FocusRequester = FocusRequester.Default,
+    plusStart: FocusRequester = FocusRequester.Default,
     up: FocusRequester = FocusRequester.Default,
     down: FocusRequester = FocusRequester.Default,
     onDecreaseHold: ((heldMs: Long) -> Unit)? = null,
@@ -485,6 +529,9 @@ internal fun PanelStepperRow(
     valueMinWidth: Dp = NuvioTheme.marquee.playerPanel.valueMinWidth,
     valueMaxWidth: Dp = Dp.Unspecified,
     secondary: Boolean = false,
+    labelColor: Color? = null,
+    labelStyle: TextStyle = NuvioTheme.textStyles.meta,
+    padding: PaddingValues? = null,
     below: (@Composable () -> Unit)? = null
 ) {
     val tokens = NuvioTheme.marquee.playerPanel
@@ -493,13 +540,22 @@ internal fun PanelStepperRow(
     val holdState = remember { HoldState() }
     val minusEnabled = enabled && canDecrease
     val plusEnabled = enabled && canIncrease
-    PanelAdjustRow(label = label, modifier = modifier, helper = helper, below = below, secondary = secondary) {
+    PanelAdjustRow(
+        label = label,
+        modifier = modifier,
+        helper = helper,
+        below = below,
+        secondary = secondary,
+        labelColor = labelColor,
+        labelStyle = labelStyle,
+        padding = padding
+    ) {
         PanelStepperButton(
             icon = decreaseIcon,
             enabled = minusEnabled,
             focusRequester = minusFocusRequester,
-            left = minusLeft,
-            right = if (plusEnabled) plusFocusRequester else FocusRequester.Default,
+            start = minusStart,
+            end = if (plusEnabled) plusFocusRequester else FocusRequester.Default,
             up = up,
             down = down,
             onClick = onDecrease,
@@ -525,8 +581,8 @@ internal fun PanelStepperRow(
             icon = increaseIcon,
             enabled = plusEnabled,
             focusRequester = plusFocusRequester,
-            left = plusLeft,
-            right = FocusRequester.Default,
+            start = plusStart,
+            end = FocusRequester.Default,
             up = up,
             down = down,
             onClick = onIncrease,
@@ -542,7 +598,8 @@ internal fun PanelStepperRow(
  * [controls] on one line, an optional [helper] and [below] (a second control line, e.g. the
  * text-edge segments) under it. The controls dim themselves when they do not apply; the label
  * stays. [secondary] (Spec 172 S3 `.r1` sub-line, the Background row's Opacity): the label in
- * `onImage3` and no top padding, so the line reads as part of the row above.
+ * `onImage3` and no top padding, so the line reads as part of the row above. [labelColor], [labelStyle] and [padding]
+ * replace the panel's own (the poster maker, Spec 212: labels and rows as [PlayerPanelRow]'s between them).
  */
 @Composable
 internal fun PanelAdjustRow(
@@ -551,6 +608,9 @@ internal fun PanelAdjustRow(
     helper: String? = null,
     below: (@Composable () -> Unit)? = null,
     secondary: Boolean = false,
+    labelColor: Color? = null,
+    labelStyle: TextStyle = NuvioTheme.textStyles.meta,
+    padding: PaddingValues? = null,
     controls: @Composable RowScope.() -> Unit
 ) {
     val tokens = NuvioTheme.marquee.playerPanel
@@ -558,10 +618,12 @@ internal fun PanelAdjustRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                start = tokens.adjustPaddingHorizontal,
-                top = if (secondary) 0.dp else tokens.adjustPaddingTop,
-                end = tokens.adjustPaddingHorizontal,
-                bottom = tokens.adjustPaddingBottom
+                padding ?: PaddingValues(
+                    start = tokens.adjustPaddingHorizontal,
+                    top = if (secondary) 0.dp else tokens.adjustPaddingTop,
+                    end = tokens.adjustPaddingHorizontal,
+                    bottom = tokens.adjustPaddingBottom
+                )
             )
     ) {
         Row(
@@ -570,8 +632,8 @@ internal fun PanelAdjustRow(
         ) {
             Text(
                 text = label,
-                style = NuvioTheme.textStyles.meta,
-                color = if (secondary) NuvioTheme.marquee.onImage3 else NuvioTheme.marquee.onImage2,
+                style = labelStyle,
+                color = labelColor ?: if (secondary) NuvioTheme.marquee.onImage3 else NuvioTheme.marquee.onImage2,
                 modifier = Modifier.weight(1f)
             )
             controls()
@@ -776,8 +838,8 @@ private fun PanelStepperButton(
     icon: ImageVector,
     enabled: Boolean,
     focusRequester: FocusRequester,
-    left: FocusRequester,
-    right: FocusRequester,
+    start: FocusRequester,
+    end: FocusRequester,
     up: FocusRequester,
     down: FocusRequester,
     onClick: () -> Unit,
@@ -815,8 +877,8 @@ private fun PanelStepperButton(
             .focusRequester(focusRequester)
             .focusProperties {
                 canFocus = enabled
-                this.left = left
-                this.right = right
+                this.start = start
+                this.end = end
                 this.up = up
                 this.down = down
             }

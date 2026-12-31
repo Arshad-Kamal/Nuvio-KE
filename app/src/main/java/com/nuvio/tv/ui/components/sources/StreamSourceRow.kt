@@ -51,6 +51,7 @@ import com.nuvio.tv.ui.components.marquee.MarqueeSourceBadges
 import com.nuvio.tv.ui.components.marquee.rememberMarqueeLongPress
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 
 private const val DETAIL_MAX_LINES = 2
 private const val ADDON_TEXT_MAX_LINES = 4
@@ -187,7 +188,7 @@ internal fun StreamSourceRow(
                     Text(
                         // One line, as the mockup's nowrap name: "Torrentio\n4k DV" reads "Torrentio 4k DV".
                         text = name.oneLine(),
-                        style = styles.rowTitle,
+                        style = styles.rowTitle.forContent(),
                         color = NuvioPrimitives.white,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -197,7 +198,7 @@ internal fun StreamSourceRow(
                 if (detailText != null) {
                     Text(
                         text = detailText,
-                        style = if (useAddonText) styles.addonText else styles.caption,
+                        style = (if (useAddonText) styles.addonText else styles.caption).forContent(),
                         color = if (focused) marquee.onImage2 else marquee.onImage3,
                         maxLines = if (useAddonText) ADDON_TEXT_MAX_LINES else DETAIL_MAX_LINES,
                         overflow = TextOverflow.Ellipsis,
@@ -219,11 +220,11 @@ internal fun StreamSourceRow(
                 if (!hideNames) {
                     Text(
                         text = stream.streamData?.upstream ?: stream.addonName,
-                        style = styles.caption.copy(fontWeight = FontWeight.SemiBold),
+                        // End in the style, so forContent keeps it on the layout's end side.
+                        style = styles.caption.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End).forContent(),
                         color = marquee.onImage2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(max = tokens.rowSideMaxWidth)
                     )
                 }

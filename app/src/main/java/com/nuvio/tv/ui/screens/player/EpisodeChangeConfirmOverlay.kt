@@ -101,8 +101,8 @@ fun EpisodeChangeConfirmOverlay(
                     modifier = Modifier
                         .focusRequester(playFocusRequester)
                         .focusProperties {
-                            left = FocusRequester.Cancel
-                            right = cancelFocusRequester
+                            start = FocusRequester.Cancel
+                            end = cancelFocusRequester
                             up = FocusRequester.Cancel
                             down = FocusRequester.Cancel
                         }
@@ -116,8 +116,8 @@ fun EpisodeChangeConfirmOverlay(
                     modifier = Modifier
                         .focusRequester(cancelFocusRequester)
                         .focusProperties {
-                            left = playFocusRequester
-                            right = FocusRequester.Cancel
+                            start = playFocusRequester
+                            end = FocusRequester.Cancel
                             up = FocusRequester.Cancel
                             down = FocusRequester.Cancel
                         }

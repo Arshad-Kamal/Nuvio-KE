@@ -14,6 +14,19 @@ class CalendarPremiereCandidatesTest {
     private val nowMs: Long = Instant.parse("2026-12-05T15:00:00Z").toEpochMilli()
 
     @Test
+    fun `an anime title's first episode is no premiere`() {
+        val candidates = findCalendarPremiereCandidates(
+            followed = listOf(followedSeries(contentId = "tt1000001", name = "Show", imdbId = "tt1000001")),
+            entries = listOf(timedEntry("tt1000001", iso = "2026-12-06T15:00:00Z").copy(season = null)),
+            progressContentIds = emptySet(),
+            watchedContentIds = emptySet(),
+            nowEpochMs = nowMs,
+            zoneId = utc
+        )
+        assertTrue(candidates.isEmpty())
+    }
+
+    @Test
     fun `respects -7 to +60 day window edges for timed and date-only entries`() {
         val followed = listOf(
             followedSeries(contentId = "tt1000001", name = "Too Old", imdbId = "tt1000001"),

@@ -18,11 +18,13 @@ import com.nuvio.tv.core.player.OUTLINE_WIDTH_MAX
 import com.nuvio.tv.core.player.OUTLINE_WIDTH_MIN
 import com.nuvio.tv.core.util.languageCodeToName
 import com.nuvio.tv.data.local.PlayerSettings
+import com.nuvio.tv.data.local.SubtitleBoxCorners
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
 import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
 import com.nuvio.tv.ui.screens.player.subtitlePresetLabel
 import com.nuvio.tv.ui.components.PlayerPanelRow
+import com.nuvio.tv.ui.screens.player.subtitleCornersLabel
 import com.nuvio.tv.ui.screens.player.subtitleEdgeLabel
 import com.nuvio.tv.ui.theme.NuvioTheme
 
@@ -39,7 +41,7 @@ private const val NO_PREFERRED_LANGUAGE = "none"
 /**
  * Subtitles chip (stage playback-subs): languages, forced and addon subtitles, Auto sync subtitles
  * (Spec 108 D4, sandbox spec-108-autosync stages 1-2; dims until Addon subtitles is on), then Style (preset
- * (Spec 172 S2), size, offset, bold, font (Spec 132 S4), text and background colour, text edge, outline width
+ * (Spec 172 S2), size, offset, bold, font (Spec 132 S4), text and background colour, background corners (Spec 213), text edge, outline width
  * (Spec 172 S4)), then HDR and Dolby Vision (Spec 62 H2, sandbox spec-62-h2-hdr-subtitles stages 1-2: the
  * switch, HDR text colour, HDR brightness, Dim player controls; the three dim until the switch is on); Outline
  * colour, libass and the language filters in the Advanced options group. Outline colour and outline width dim
@@ -52,12 +54,14 @@ internal fun LazyListScope.subtitleItems(
     onSetUseForcedSubtitles: (Boolean) -> Unit,
     onSetAddonSubtitlesEnabled: (Boolean) -> Unit,
     onSetSubtitleAutoSyncEnabled: (Boolean) -> Unit,
+    onSetSubtitlesAfterRewind: (Boolean) -> Unit,
     onSetSize: (Int) -> Unit,
     onSetVerticalOffset: (Int) -> Unit,
     onSetBold: (Boolean) -> Unit,
     onSetPreset: (SubtitleStylePreset) -> Unit,
     fontsViewModel: SubtitleFontsViewModel,
     onSetEdgeStyle: (SubtitleEdgeStyle) -> Unit,
+    onSetBoxCorners: (SubtitleBoxCorners) -> Unit,
     onSetOutlineWidth: (Int) -> Unit,
     onSetHdrStyleEnabled: (Boolean) -> Unit,
     onSetHdrBrightness: (Int) -> Unit,
@@ -116,6 +120,14 @@ internal fun LazyListScope.subtitleItems(
             checked = settings.subtitleAutoSyncEnabled,
             onCheckedChange = onSetSubtitleAutoSyncEnabled,
             enabled = reason == null
+        )
+    }
+    item(key = "subs_after_rewind") {
+        SettingsSwitchRow(
+            title = stringResource(R.string.sub_after_rewind),
+            subtitle = stringResource(R.string.sub_after_rewind_desc),
+            checked = settings.subtitlesAfterRewind,
+            onCheckedChange = onSetSubtitlesAfterRewind
         )
     }
     item(key = "subs_style_section") {
@@ -178,6 +190,9 @@ internal fun LazyListScope.subtitleItems(
             target = SubtitleColorTarget.BACKGROUND,
             onClick = { onOpenPicker(SubtitlePicker.BACKGROUND_COLOR) }
         )
+    }
+    item(key = "subs_box_corners") {
+        SubtitleBoxCornersRow(settings = settings, onSetBoxCorners = onSetBoxCorners)
     }
     item(key = "subs_text_edge") {
         val edges = SubtitleEdgeStyle.entries
@@ -291,6 +306,21 @@ internal fun LazyListScope.subtitleItems(
             )
         }
     }
+}
+
+/** Background corners (Spec 213, sandbox spec-213-subtitle-corners stages 7-9). */
+@Composable
+internal fun SubtitleBoxCornersRow(settings: PlayerSettings, onSetBoxCorners: (SubtitleBoxCorners) -> Unit) {
+    val corners = SubtitleBoxCorners.entries
+    val reason = playbackRowDimReason(PlaybackRow.SUBTITLE_BOX_CORNERS, settings)
+    SettingsSegmentRow(
+        title = stringResource(R.string.sub_box_corners),
+        subtitle = dimmedSubtitle(reason, stringResource(R.string.sub_box_corners_sub)),
+        options = corners.map { subtitleCornersLabel(it) },
+        selectedIndex = corners.indexOf(settings.subtitleStyle.boxCorners),
+        onSelect = { onSetBoxCorners(corners[it]) },
+        enabled = reason == null
+    )
 }
 
 /** A colour row: the stored colour's chip and name; dimmed with [dimReason] as its subtitle. */

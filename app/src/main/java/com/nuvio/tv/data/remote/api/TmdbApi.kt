@@ -2,11 +2,13 @@ package com.nuvio.tv.data.remote.api
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.GET
 import retrofit2.http.Headers
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Streaming
 
 interface TmdbApi {
     
@@ -86,20 +88,6 @@ interface TmdbApi {
         @Query("append_to_response") appendToResponse: String = "keywords,external_ids"
     ): Response<TmdbTagDetailsResponse>
 
-    @GET("movie/{movie_id}/credits")
-    suspend fun getMovieCredits(
-        @Path("movie_id") movieId: Int,
-        @Query("api_key") apiKey: String,
-        @Query("language") language: String? = null
-    ): Response<TmdbCreditsResponse>
-
-    @GET("tv/{tv_id}/aggregate_credits")
-    suspend fun getTvAggregateCredits(
-        @Path("tv_id") tvId: Int,
-        @Query("api_key") apiKey: String,
-        @Query("language") language: String? = null
-    ): Response<TmdbAggregateCreditsResponse>
-
     @GET("movie/{movie_id}/images")
     suspend fun getMovieImages(
         @Path("movie_id") movieId: Int,
@@ -114,17 +102,24 @@ interface TmdbApi {
         @Query("include_image_language") includeImageLanguage: String = "en,null"
     ): Response<TmdbImagesResponse>
 
-    @GET("movie/{movie_id}/release_dates")
-    suspend fun getMovieReleaseDates(
+    /**
+     * Every picture of a title in every language (Spec 211 P8): TMDB sends all of them when no language is named. The
+     * body is a [TmdbArtworkResponse]; streaming, so the caller reads only as much as it caps and must close it.
+     */
+    @Streaming
+    @GET("movie/{movie_id}/images")
+    suspend fun getMovieArtwork(
         @Path("movie_id") movieId: Int,
         @Query("api_key") apiKey: String
-    ): Response<TmdbMovieReleaseDatesResponse>
+    ): Response<ResponseBody>
 
-    @GET("tv/{tv_id}/content_ratings")
-    suspend fun getTvContentRatings(
+    /** As [getMovieArtwork]. */
+    @Streaming
+    @GET("tv/{tv_id}/images")
+    suspend fun getTvArtwork(
         @Path("tv_id") tvId: Int,
         @Query("api_key") apiKey: String
-    ): Response<TmdbTvContentRatingsResponse>
+    ): Response<ResponseBody>
 
     @GET("movie/{movie_id}/recommendations")
     suspend fun getMovieRecommendations(
@@ -488,6 +483,24 @@ data class TmdbCrewMember(
 data class TmdbImagesResponse(
     @SerialName("logos") val logos: List<TmdbImage>? = null,
     @SerialName("backdrops") val backdrops: List<TmdbImage>? = null
+)
+
+/** The answer of [TmdbApi.getMovieArtwork] and [TmdbApi.getTvArtwork]. */
+@Serializable
+data class TmdbArtworkResponse(
+    @SerialName("backdrops") val backdrops: List<TmdbArtwork>? = null,
+    @SerialName("posters") val posters: List<TmdbArtwork>? = null,
+    @SerialName("logos") val logos: List<TmdbArtwork>? = null
+)
+
+@Serializable
+data class TmdbArtwork(
+    @SerialName("file_path") val filePath: String? = null,
+    @SerialName("iso_639_1") val iso6391: String? = null,
+    @SerialName("width") val width: Int? = null,
+    @SerialName("height") val height: Int? = null,
+    @SerialName("vote_average") val voteAverage: Double? = null,
+    @SerialName("vote_count") val voteCount: Int? = null
 )
 
 @Serializable

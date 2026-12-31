@@ -31,6 +31,17 @@ internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
     // prelude can show the mpv surface while the stream is headed for ExoPlayer); initializePlayer's
     // mpv branch starts it then, or this attach once the session engine says mpv.
     if (!mpvAttachMayStart(streamOnSavedAccessSite, currentStreamEngineForRestart())) return
+    // A Usenet release opening again brings the film itself; an error box's Retry does.
+    if (usenetStreamJob?.isActive == true || _uiState.value.error != null) return
+    if (hasRenderedFirstFrame) {
+        // Android rebuilt the screen under a running film: an ordinary rebuild keeps its tracks and position.
+        rebuildCurrentStream(
+            "new mpv view",
+            positionMs = playbackTimeline.value.currentPosition,
+            paused = rebuildStartsPaused()
+        )
+        return
+    }
 
     runCatching {
         // Before setMedia, so a throw there fails over at this start's position.
@@ -60,7 +71,7 @@ internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
         // Last, so a throw above (handled below) never leaves it armed.
         scheduleMpvStartupWatchdog(view)
     }.onFailure {
-        val detailedError = it.message ?: context.getString(com.nuvio.tv.R.string.player_error_mpv_surface_failed)
+        val detailedError = it.message ?: textContext.getString(com.nuvio.tv.R.string.player_error_mpv_surface_failed)
         // An engine fault: the Exo failover or the error box, never the next source.
         handleMpvStartupFailure(engineFailure(detailedError), sourceFailover = false)
     }
@@ -81,7 +92,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
     if (view == null) {
         setLoadingStatus(
             phase = "mpv_waiting_surface",
-            message = context.getString(com.nuvio.tv.R.string.player_loading_building),
+            message = textContext.getString(com.nuvio.tv.R.string.player_loading_building),
             showOverlay = true
         )
         _uiState.update {
@@ -98,7 +109,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
     runCatching {
         setLoadingStatus(
             phase = "mpv_starting",
-            message = context.getString(com.nuvio.tv.R.string.player_loading_starting),
+            message = textContext.getString(com.nuvio.tv.R.string.player_loading_starting),
             showOverlay = true
         )
         // Spec 85 F2: every mpv start loads on a fresh core, so the view's per-core state (load
@@ -150,7 +161,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
         scheduleMpvStartupWatchdog(view)
     }.onFailure { error ->
         Log.e(PlayerRuntimeController.TAG, "libmpv initialize failed: ${error.message}", error)
-        val detailedError = error.message ?: context.getString(com.nuvio.tv.R.string.player_error_mpv_playback_failed)
+        val detailedError = error.message ?: textContext.getString(com.nuvio.tv.R.string.player_error_mpv_playback_failed)
         // An engine fault: the Exo failover or the error box, never the next source.
         handleMpvStartupFailure(
             engineFailure(detailedError),
@@ -365,7 +376,8 @@ private fun PlayerRuntimeController.applyMpvTrackSnapshot(snapshot: MpvTrackSnap
 
     _uiState.update { state ->
         val selectedAddonFromMpvTrack = selectedExternalSubtitleTrack?.let { track ->
-            state.addonSubtitles.firstOrNull { subtitle ->
+            // The selected one too: a hold can bring back a subtitle this stream's list does not hold (Spec 222).
+            (state.addonSubtitles + listOfNotNull(state.phoneSubtitle, state.selectedAddonSubtitle)).firstOrNull { subtitle ->
                 buildAddonSubtitleTrackId(subtitle).equals(track.name, ignoreCase = true)
             }
         }

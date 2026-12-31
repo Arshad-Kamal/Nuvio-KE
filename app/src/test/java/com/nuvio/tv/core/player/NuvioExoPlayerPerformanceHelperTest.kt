@@ -2,6 +2,7 @@ package com.nuvio.tv.core.player
 
 import android.content.Context
 import com.nuvio.tv.core.assessment.ShieldPreset
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
@@ -282,5 +283,6 @@ class NuvioExoPlayerPerformanceHelperTest {
         println("Cached Total Time: ${durationCached / 1_000_000.0} ms")
         println("Speedup Factor: ${"%.2f".format(speedup)}x faster")
         println("=========================")
+        clearMocks(context, activityManager) // MockK keeps 100,000 recorded calls for the whole test run
     }
 }

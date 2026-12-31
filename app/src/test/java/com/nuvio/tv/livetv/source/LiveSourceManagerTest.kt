@@ -693,6 +693,23 @@ class LiveSourceManagerTest {
     }
 
     @Test
+    fun `refreshStale stops before its next source once it may not continue, keeping what it saved`() = runTest {
+        val manager = manager()
+        server.enqueue(MockResponse().setBody(playlist("a")))
+        manager.addUrl(server.url("/one.m3u").toString())
+        server.enqueue(MockResponse().setBody(playlist("b")))
+        manager.addUrl(server.url("/two.m3u").toString())
+
+        now += LiveSourceManager.MAX_AGE_MS
+        server.enqueue(MockResponse().setBody(playlist("a", "c")))
+        val requests = server.requestCount
+        manager.refreshStale(mayContinue = { server.requestCount == requests })
+
+        assertEquals(requests + 1, server.requestCount)
+        assertEquals(listOf("s1#id:a.in", "s1#id:c.in", "s2#id:b.in"), channels.channels.value.map { it.key })
+    }
+
+    @Test
     fun `a guide refreshed after a held playlist counts against the held channels`() = runTest {
         now = guideAt
         val manager = manager()

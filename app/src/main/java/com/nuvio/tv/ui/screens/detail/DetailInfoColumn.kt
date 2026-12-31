@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
@@ -87,6 +88,7 @@ import com.nuvio.tv.ui.components.marquee.titleTypeEyebrow
 import com.nuvio.tv.ui.components.marquee.topAward
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import com.nuvio.tv.ui.util.extractYearText
 import com.nuvio.tv.ui.util.formatHeroRuntime
 import com.nuvio.tv.ui.util.formatPlaybackClock
@@ -103,7 +105,7 @@ private const val MAX_META_GENRES = 2
  * description (2 lines while the ratings line is reserved, Spec 105 D27, so the episodes band keeps its place;
  * focusable when truncated: OK opens the About sheet), the credit line (+ top award),
  * then the actions: primary (Resume shows the position) + glass Library / Watched (movies) / Rate
- * (Spec 100 S4, [DetailRateControl]) / Trailer / About (opens the About sheet; data-additions-marquee
+ * (Spec 100 S4, [DetailRateControl]) / Trailer / Change artwork ([onChangeArtwork], Spec 211) / About (opens the About sheet; data-additions-marquee
  * st2, st4) / Hide (Spec 167 C, [DetailHideControl]: the primary profile only).
  *
  * The text stack above keeps `detail.infoWidth` (500 dp); only the action row leaves that column
@@ -148,7 +150,10 @@ internal fun DetailInfoColumn(
     onActionFocused: () -> Unit,
     onPlayFocused: () -> Unit,
     onShowAbout: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pickedLogo: String? = null,
+    onChangeArtwork: (() -> Unit)? = null,
+    artworkFocusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     val marquee = NuvioTheme.marquee
     val detail = marquee.detail
@@ -183,7 +188,8 @@ internal fun DetailInfoColumn(
                 logo = meta.logo,
                 logoHeight = detail.logoMaxHeight,
                 logoMaxWidth = detail.logoMaxWidth,
-                textStyle = NuvioTheme.textStyles.displayHero
+                textStyle = NuvioTheme.textStyles.displayHero,
+                pickedLogo = pickedLogo
             )
             val ratings = mdbListRatings.shown
             DetailMetaLine(
@@ -282,6 +288,15 @@ internal fun DetailInfoColumn(
                     contentDescription = stringResource(R.string.hero_play_trailer),
                     onClick = onTrailerClick,
                     modifier = Modifier.action()
+                )
+            }
+            // Spec 211: the artwork panel, for a profile that may pick.
+            if (onChangeArtwork != null) {
+                MarqueeGlassButton(
+                    icon = Icons.Default.Image,
+                    contentDescription = stringResource(R.string.artwork_change),
+                    onClick = onChangeArtwork,
+                    modifier = Modifier.focusRequester(artworkFocusRequester).action()
                 )
             }
             // About opens the About sheet (every title has facts to show); OK on a truncated
@@ -459,7 +474,8 @@ private fun RateOption(
             Text(
                 text = stringResource(option.label()),
                 style = NuvioTheme.textStyles.panelButtonSmall,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -567,7 +583,7 @@ internal fun DetailDescription(
     val interaction = remember { MutableInteractionSource() }
     Text(
         text = text,
-        style = NuvioTheme.textStyles.bodyDetail,
+        style = NuvioTheme.textStyles.bodyDetail.forContent(),
         color = marquee.onImageBody,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,

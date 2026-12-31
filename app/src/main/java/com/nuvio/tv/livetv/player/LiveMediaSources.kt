@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.drm.MediaDrmCallback
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -230,6 +231,15 @@ internal object LiveMediaSources {
                 DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM
         )
 
+    /**
+     * Media3's own HLS extractors but for one flag: a stream that declares no captions reports none. By default each
+     * such stream reports an unnamed CEA-608 track, captions or not, and every channel would offer Subtitles (Spec 225 D3).
+     */
+    internal fun hlsExtractors() = DefaultHlsExtractorFactory(
+        /* payloadReaderFactoryFlags= */ 0,
+        /* exposeCea608WhenMissingDeclarations= */ false
+    )
+
     /** Media3's UUID for a `LiveDrm` key system; null for one Media3 has none for (WisePlay, unknown ids). */
     fun uuidOf(keySystem: String): UUID? = when (keySystem) {
         LiveDrm.WIDEVINE -> C.WIDEVINE_UUID
@@ -341,6 +351,7 @@ internal object LiveMediaSources {
             MimeTypes.APPLICATION_M3U8 -> HlsMediaSource.Factory(dataSourceFactory)
                 .apply { drm?.let { manager -> setDrmSessionManagerProvider { manager } } }
                 .setAllowChunklessPreparation(true)
+                .setExtractorFactory(hlsExtractors())
                 .setPlaylistParserFactory(LenientHlsPlaylistParserFactory())
                 .setLoadErrorHandlingPolicy(LiveLoadErrorHandlingPolicy(progressive = false))
                 .createMediaSource(mediaItem)

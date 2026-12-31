@@ -270,6 +270,32 @@ internal fun libraryCard(rowKey: String, entry: LibraryEntry): ModernCarouselIte
     ).copy(key = "$rowKey|${entry.typeKey()}:${entry.id}")
 
 /**
+ * The card left for Details: its row (a shelf, a History row or the grid), its place there and its own key
+ * ([libraryCard]). The list can change while away (a play moves the title to the front), so Back looks for the key first.
+ */
+internal data class LibrarySavedCard(val rowKey: String, val index: Int, val cardKey: String?) {
+    /** The card's place in [items], its row's cards (not empty) now: its own, else, the title gone, its old one. */
+    fun indexIn(items: List<ModernCarouselItem>): Int =
+        items.indexOfFirst { it.key == cardKey }.takeIf { it >= 0 } ?: index.coerceIn(0, items.lastIndex)
+}
+
+/**
+ * Where [saved] is in [rows] now, row key to index; null when its row left. On History ([isHistory]), one list split
+ * by day, a title no longer in its row is looked for in the others: a play moves it to Today.
+ */
+internal fun savedCardPlace(rows: List<LibraryShelfRow>, saved: LibrarySavedCard, isHistory: Boolean): Pair<String, Int>? {
+    val row = rows.firstOrNull { it.row.key == saved.rowKey }?.row
+    if (isHistory && saved.cardKey != null && row?.items?.list?.any { it.key == saved.cardKey } != true) {
+        val title = saved.cardKey.removePrefix(saved.rowKey)
+        rows.forEach { (other) ->
+            val index = other.items.list.indexOfFirst { it.key == other.key + title }
+            if (index >= 0) return other.key to index
+        }
+    }
+    return row?.let { it.key to saved.indexIn(it.items.list) }
+}
+
+/**
  * Spec 170 F1: the hero's copy of a card with no landscape art of its own (MDBList and Simkl save only a
  * poster) takes its meta's [metaBackdrop]; with none either, the card is unchanged (its poster, Spec 121).
  */
@@ -288,8 +314,8 @@ internal const val LIBRARY_SEE_ALL_MIN_TITLES = 15
 @Stable
 internal class LibraryShelvesBand(
     private val viewModel: LibraryViewModel,
-    listState: LazyListState,
-    shownTypeKey: String,
+    private val listState: LazyListState,
+    private var shownTypeKey: String,
     private val heroSettle: MarqueeHeroSettle,
     private val rowsState: State<List<LibraryShelfRow>>,
     private val onCardFocusedState: State<() -> Unit>,
@@ -299,7 +325,13 @@ internal class LibraryShelvesBand(
     val rows: List<LibraryShelfRow> get() = rowsState.value
 
     val focus = MarqueeBandFocus()
-    private val focusedItemByRow = mutableStateMapOf<String, Int>()
+    // Back from Details: where the card left is now, row key to index.
+    private val savedCard = savedPlace()
+    // Starts from the saved card (Spec 207 S5, as SearchResultsBand): asking for a card enters its row through the
+    // row's focusRestorer, which sends focus to the row's remembered card, or card 1 without one.
+    private val focusedItemByRow = mutableStateMapOf<String, Int>().apply {
+        savedCard?.let { (rowKey, index) -> put(rowKey, index) }
+    }
     private val rowListStates = mutableStateMapOf<String, LazyListState>()
     val focusedItemByRowRef = StableRef<MutableMap<String, Int>>(focusedItemByRow)
     val rowListStatesRef = StableRef<MutableMap<String, LazyListState>>(rowListStates)
@@ -315,8 +347,7 @@ internal class LibraryShelvesBand(
     val isScrolling: State<Boolean> = derivedStateOf { listState.isScrollInProgress }
 
     // Back from Details: the restored card seeds the hero until the first settle, on its own tab only.
-    private var heroSeed = if (viewModel.hasSavedFocus) viewModel.savedFocusRowKey to viewModel.savedFocusItemIndex else null
-    private var shownTypeKey = shownTypeKey
+    private var heroSeed = savedCard
     // The card holding focus (row key, card key); null while focus is outside the shelves.
     private var focusedCard: Pair<String, String>? = null
     // The focused card's row position, for a row that leaves (the Hidden row's last restore).
@@ -338,6 +369,20 @@ internal class LibraryShelvesBand(
 
     /** The row holding the hero's card: its card height places the hero (Home's settled row). */
     val settledRow: State<HeroCarouselRow?> = derivedStateOf { settled.value?.first?.row }
+
+    /** Back from Details: where the card left is now ([savedCardPlace]); null without one, or when its row left. */
+    fun savedPlace(): Pair<String, Int>? =
+        viewModel.savedCard?.let { savedCardPlace(rows, it, isHistory = shownTypeKey == LibraryTypeTab.HISTORY_KEY) }
+
+    /**
+     * Focuses the card at [index] of [rowKey], scrolling its row in first when it is not laid out: the list keeps its
+     * scroll while away, but the card may be in another row now.
+     */
+    suspend fun focusCard(rowKey: String, index: Int) {
+        val listIndex = LIBRARY_FIRST_BAND_ITEM + rows.indexOfFirst { it.row.key == rowKey }
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == listIndex }) listState.scrollToItem(listIndex)
+        focus.requestPendingFocus(rowKey, index)
+    }
 
     private fun rowOf(rowKey: String?): LibraryShelfRow? = rows.firstOrNull { it.row.key == rowKey }
 
@@ -403,22 +448,27 @@ internal class LibraryShelvesBand(
     }
 
     val onCardClick: (String, String, String) -> Unit = { id, type, addonBaseUrl ->
-        val rowKey = focus.activeRowKey.value
-        val shelf = rowOf(rowKey)
+        val shelf = rowOf(focus.activeRowKey.value)
         val restoreKeys = focusedCard?.second?.let { cardKey -> shelf?.restoreKeys?.get(cardKey) }
         if (restoreKeys != null) {
             // A Hidden card (stage 8): OK restores it; focus takes the card now at its place.
             onRestoreState.value(restoreKeys)
         } else {
-            openDetail(rowKey, shelf, id, type, addonBaseUrl)
+            openDetail(shelf, id, type, addonBaseUrl)
         }
     }
 
-    private fun openDetail(rowKey: String?, shelf: LibraryShelfRow?, id: String, type: String, addonBaseUrl: String) {
-        // Back restores this shelf, its scroll and the focused card.
-        if (rowKey != null) {
-            viewModel.saveFocus(rowKey, focusedItemByRow[rowKey] ?: 0, rowListStates.mapValues { it.value.firstVisibleItemIndex })
-        }
+    /** Before Details opens from the focused card or its options: Back restores its shelf, the scroll and the card. */
+    fun onLeavingForDetail() {
+        val rowKey = focus.activeRowKey.value ?: return
+        viewModel.saveFocus(
+            LibrarySavedCard(rowKey, focusedItemByRow[rowKey] ?: 0, focusedCard?.second),
+            rowListStates.mapValues { it.value.firstVisibleItemIndex }
+        )
+    }
+
+    private fun openDetail(shelf: LibraryShelfRow?, id: String, type: String, addonBaseUrl: String) {
+        onLeavingForDetail()
         val entry = shelf?.entries?.values?.firstOrNull { it.id == id }
         viewModel.openDetail(id, type, addonBaseUrl, entry?.background, onNavigateToDetailState.value)
     }

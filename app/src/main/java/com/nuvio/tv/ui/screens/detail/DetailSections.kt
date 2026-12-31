@@ -83,7 +83,7 @@ internal fun DetailSectionsBand(
                             .focusRequester(tabRequesters.getValue(tab.section))
                             .focusProperties {
                                 up = upTarget()
-                                if (tab.section == last) right = FocusRequester.Cancel
+                                if (tab.section == last) end = FocusRequester.Cancel
                             }
                             .onFocusChanged {
                                 if (!it.isFocused) return@onFocusChanged

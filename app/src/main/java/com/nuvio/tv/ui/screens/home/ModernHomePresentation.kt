@@ -1,11 +1,11 @@
 package com.nuvio.tv.ui.screens.home
 
 import android.content.Context
-import android.content.res.Configuration
 import androidx.compose.runtime.Immutable
 import com.nuvio.tv.LocaleCache
 import com.nuvio.tv.R
 import com.nuvio.tv.core.scout.ScoutRowItem
+import com.nuvio.tv.core.util.appLanguageContext
 import com.nuvio.tv.data.mdblist.isMdbListHomeRow
 import com.nuvio.tv.data.wetrakr.isWeTrakrHomeRow
 import androidx.annotation.DrawableRes
@@ -17,7 +17,6 @@ import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PLACEHOLDER_IMAGE_URL
 import com.nuvio.tv.domain.model.stableItemKey
 import com.nuvio.tv.ui.util.asStable
-import java.util.Locale
 import com.nuvio.tv.domain.model.PLACEHOLDER_ITEM_ID_PREFIX
 
 @Immutable
@@ -44,8 +43,8 @@ internal fun buildModernHomePresentation(
     context: Context,
     maxCatalogRows: Int? = null
 ): ModernHomePresentationState {
-    val visibleHomeRows = resolveVisibleHomeRows(input)
-    val localizedContext = getLocalizedContext(context)
+    val visibleHomeRows = resolveVisibleHomeRows(input.homeRows, input.catalogRows)
+    val localizedContext = context.appLanguageContext()
     val strContinueWatching = localizedContext.getString(R.string.continue_watching)
     val strAirsDate = localizedContext.getString(R.string.cw_airs_date)
     val strUpcoming = localizedContext.getString(R.string.cw_upcoming)
@@ -304,10 +303,11 @@ internal fun buildModernHomePresentation(
     )
 }
 
-private fun resolveVisibleHomeRows(input: ModernHomePresentationInput): List<HomeRow> {
-    if (input.homeRows.isNotEmpty()) {
-        val latestCatalogByKey = input.catalogRows.associateBy { it.key() }
-        return input.homeRows.mapNotNull { homeRow ->
+/** The rows of [homeRows] that draw something: catalogs with titles, collections with folders, placeholders. */
+internal fun resolveVisibleHomeRows(homeRows: List<HomeRow>, catalogRows: List<CatalogRow>): List<HomeRow> {
+    if (homeRows.isNotEmpty()) {
+        val latestCatalogByKey = catalogRows.associateBy { it.key() }
+        return homeRows.mapNotNull { homeRow ->
             when (homeRow) {
                 is HomeRow.Catalog -> {
                     val latest = latestCatalogByKey[homeRow.row.key()] ?: homeRow.row
@@ -324,7 +324,7 @@ private fun resolveVisibleHomeRows(input: ModernHomePresentationInput): List<Hom
         }
     }
 
-    return input.catalogRows
+    return catalogRows
         .filter { it.items.isNotEmpty() }
         .map(HomeRow::Catalog)
 }
@@ -436,16 +436,7 @@ private fun collectionRowKey(collection: Collection): String {
     return "collection_${collection.id}"
 }
 
-private fun getLocalizedContext(context: Context): Context {
-    val tag = LocaleCache.localeTag.takeIf { it != LocaleCache.UNSET && it.isNotEmpty() }
-        ?: return context
-    val locale = Locale.forLanguageTag(tag)
-    val config = Configuration(context.resources.configuration)
-    config.setLocale(locale)
-    return context.createConfigurationContext(config)
-}
-
-private fun Collection.hasVisibleFolders(): Boolean {
+internal fun Collection.hasVisibleFolders(): Boolean {
     return folders.isNotEmpty()
 }
 

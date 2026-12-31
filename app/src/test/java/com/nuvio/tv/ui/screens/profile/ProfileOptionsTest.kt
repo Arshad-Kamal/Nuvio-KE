@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.profile
 
+import com.nuvio.tv.domain.model.AuthState
 import com.nuvio.tv.domain.model.UserProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -108,5 +109,16 @@ class ProfileOptionsTest {
         assertEquals(0, pickerFocusIndex(row, canAddProfile = false, activeProfileId = 7, used = null))
         assertEquals(0, pickerFocusIndex(emptyList(), canAddProfile = true, activeProfileId = 1, used = null))
         assertEquals(-1, pickerFocusIndex(emptyList(), canAddProfile = false, activeProfileId = 1, used = PickerCard.Add))
+    }
+
+    @Test
+    fun `only Set PIN is unavailable, and only while signed out (Spec 202 D6)`() {
+        val account = AuthState.FullAccount("u", "a@example.com")
+        ProfileOption.entries.forEach { option ->
+            assertEquals(option.name, option != ProfileOption.SET_PIN, profileOptionEnabled(option, AuthState.SignedOut))
+            for (state in listOf(AuthState.Loading, account, account.copy(sessionPending = true))) {
+                assertEquals(option.name, true, profileOptionEnabled(option, state))
+            }
+        }
     }
 }

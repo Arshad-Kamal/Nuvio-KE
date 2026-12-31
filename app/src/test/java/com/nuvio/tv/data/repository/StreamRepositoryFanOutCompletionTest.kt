@@ -338,7 +338,8 @@ class StreamRepositoryFanOutCompletionTest {
         val context = mockk<Context>(relaxed = true)
         every { context.getString(R.string.stream_upstreams_missing_one) } returns "%1${'$'}s didn't answer"
         every { context.getString(R.string.stream_upstreams_missing_list) } returns "%1${'$'}s and %2${'$'}s didn't answer"
-        every { context.getString(R.string.stream_upstreams_missing_more) } returns "%1${'$'}s and %2${'$'}d more didn't answer"
+        every { context.resources.getQuantityString(R.plurals.stream_upstreams_missing_more, any()) } returns
+            "%1${'$'}s and %2${'$'}d more didn't answer"
         every { context.getString(R.string.stream_error_upstreams_failed, *anyVararg()) } answers {
             "${(args[1] as Array<*>)[0]}."
         }

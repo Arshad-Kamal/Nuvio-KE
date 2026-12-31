@@ -202,7 +202,7 @@ object SimklModule {
         profileManager: ProfileManager
     ): Set<TrackingProvider> = setOf(
         SimklTrackingProvider(
-            accounts, deviceAuth, setup, SimklScrobbler(session, writer, profileManager.activeProfileId), quota,
+            accounts, deviceAuth, setup, SimklScrobbler(session, writer), quota,
             profileManager.activeProfileId,
             CoroutineScope(SupervisorJob() + Dispatchers.Default)
         )

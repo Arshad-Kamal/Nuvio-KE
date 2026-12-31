@@ -14,7 +14,6 @@ import com.nuvio.tv.data.simkl.entryEpisode
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.round
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
@@ -46,19 +45,17 @@ internal const val WETRAKR_WATCHED_PERCENT = 90.0
 class WeTrakrScrobbler(
     private val session: WeTrakrSession,
     private val writer: WeTrakrHistoryWriter,
-    private val appVersion: String,
-    private val activeProfileId: StateFlow<Int>
+    private val appVersion: String
 ) : TrackingScrobbler {
     override val providerId = TrackingProviderId.WETRAKR
 
-    override suspend fun scrobble(action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
+    override suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
         if (!event.progressPercent.isFinite()) return
         val target = event.media.toWeTrakrTarget()
         val watchingStop = action == TrackingScrobbleAction.STOP && event.progressPercent >= WETRAKR_WATCHED_PERCENT
         val title = target?.let(::weTrakrPlaybackTitle)
             ?: event.media.weTrakrAnimeTitle()?.takeIf { watchingStop }
             ?: return
-        val profileId = activeProfileId.value
         val request = WeTrakrRequest(
             WeTrakrHttpMethod.POST,
             "/scrobble/${action.wireValue}",

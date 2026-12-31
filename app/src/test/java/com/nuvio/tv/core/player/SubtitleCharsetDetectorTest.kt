@@ -74,6 +74,26 @@ class SubtitleCharsetDetectorTest {
         assertEquals(utf8Text, decoded)
     }
 
+    private val arabicLine = "مرحبا كيف حالك اليوم\n"
+
+    @Test
+    fun aUtf8FileCutInsideACharacterStaysUtf8() {
+        val whole = arabicLine.repeat(10).trimEnd()
+        val cut = whole.toByteArray(Charsets.UTF_8).dropLast(1).toByteArray()
+
+        for (hint in listOf("ara", null)) {
+            assertEquals(whole.dropLast(1) + "\uFFFD", SubtitleCharsetDetector.decode(cut, languageHint = hint))
+        }
+    }
+
+    @Test
+    fun oneLatin1ByteDoesNotGarbleAUtf8File() {
+        val lines = arabicLine.repeat(10)
+        val bytes = "Traduit par Zo".toByteArray() + 0xEB.toByte() + "\n".toByteArray() + lines.toByteArray(Charsets.UTF_8)
+
+        assertEquals("Traduit par Zo\uFFFD\n$lines", SubtitleCharsetDetector.decode(bytes, languageHint = "ara"))
+    }
+
     @Test
     fun decodesArabicWindows1256WithLanguageHint() {
         val arabicText = "مرحبا بكم في نيو يورك"

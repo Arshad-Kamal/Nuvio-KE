@@ -13,6 +13,8 @@ import com.nuvio.tv.data.remote.api.TheIntroDbApi
 import com.nuvio.tv.core.tmdb.TmdbNoKeyInterceptor
 import com.nuvio.tv.data.remote.api.TmdbApi
 import com.nuvio.tv.LocaleCache
+import com.nuvio.tv.R
+import com.nuvio.tv.core.util.appLanguageContext
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -133,12 +135,13 @@ internal fun identityHeadersInterceptor(): Interceptor = Interceptor { chain ->
 
 /**
  * OkHttp would otherwise cache 4xx/5xx responses and keep serving a stale
- * failure after the host recovers. Network layer so it sees what was actually
+ * failure after the host recovers. Redirects and 304s keep the host's own caching
+ * (a catalog host's 307 with max-age is then followed from the cache). Network layer so it sees what was actually
  * served (post-redirect, post-cache).
  */
 internal fun noStoreOnErrorNetworkInterceptor(): Interceptor = Interceptor { chain ->
     val response = chain.proceed(chain.request())
-    if (!response.isSuccessful) {
+    if (response.code >= 400) {
         response.newBuilder()
             .header("Cache-Control", "no-store")
             .build()
@@ -507,7 +510,17 @@ object NetworkModule {
             // forever (a slow-drip server defeats per-read timeouts).
             .callTimeout(30, TimeUnit.SECONDS)
             // Spec 70 R3: per-host 429 pause + breaker, first so a skipped call never reaches the network.
-            .addInterceptor(AddonHostGuardInterceptor(hostGuard, deviceOnline = { NetworkTransportReader.hasInternet(context) }))
+            .addInterceptor(
+                AddonHostGuardInterceptor(
+                    hostGuard,
+                    deviceOnline = { NetworkTransportReader.hasInternet(context) },
+                    skippedMessage = { rateLimited ->
+                        context.appLanguageContext().getString(
+                            if (rateLimited) R.string.addon_host_skipped_rate_limited else R.string.addon_host_skipped_failing
+                        )
+                    }
+                )
+            )
             .addInterceptor(identityHeadersInterceptor())
             .addInterceptor(untrustedResponseGuardInterceptor())
             .apply { if (BuildConfig.DEBUG) addInterceptor(cacheInstrumentInterceptor()) }

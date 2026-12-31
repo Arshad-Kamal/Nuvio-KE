@@ -1,9 +1,31 @@
 package com.nuvio.tv.ui.screens.calendar
 
+import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.core.contentfilter.ActiveContentFilter
+import com.nuvio.tv.core.contentfilter.ActiveFilter
+import com.nuvio.tv.core.contentfilter.TagState
+import com.nuvio.tv.core.contentfilter.TitleTagLookup
+import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.core.profile.ActiveRatingCap
+import com.nuvio.tv.domain.contentfilter.ContentFilter
+import com.nuvio.tv.domain.contentfilter.FilterPack
+import com.nuvio.tv.domain.contentfilter.PackWord
+import com.nuvio.tv.domain.model.ContentRatingCap
+import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.Meta
+import com.nuvio.tv.domain.model.PosterShape
+import com.nuvio.tv.domain.repository.MetaRepository
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import com.nuvio.tv.core.calendar.CalendarCacheSnapshot
 import com.nuvio.tv.core.calendar.CalendarLoadResult
 import com.nuvio.tv.core.calendar.CalendarRepository
 import com.nuvio.tv.core.calendar.SimklCalendarEntry
+import com.nuvio.tv.core.calendar.SimklCalendarParser
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.WatchProgress
@@ -47,6 +69,13 @@ class CalendarViewModelTest {
     private lateinit var watchProgressRepository: WatchProgressRepository
     private lateinit var profileManager: ProfileManager
 
+    private val metaRepository = mockk<MetaRepository>()
+    private val activeRatingCap = mockk<ActiveRatingCap>()
+    private val activeContentFilter = mockk<ActiveContentFilter>()
+    private val titleTagLookup = mockk<TitleTagLookup>()
+    private val filterChanges = MutableSharedFlow<Unit>(replay = 1)
+    private var now = nowEpochMs
+
     private lateinit var activeProfileId: MutableStateFlow<Int>
     private lateinit var libraryItems: MutableStateFlow<List<LibraryEntry>>
     private lateinit var allProgress: MutableStateFlow<List<WatchProgress>>
@@ -66,6 +95,13 @@ class CalendarViewModelTest {
         watchedItems = MutableStateFlow(emptyList())
 
         every { profileManager.activeProfileId } returns activeProfileId
+        coEvery { activeRatingCap.current() } returns null
+        coEvery { activeContentFilter.current() } returns null
+        filterChanges.tryEmit(Unit)
+        every { activeContentFilter.settingsChanges() } returns filterChanges
+        every { titleTagLookup.state(any()) } returns TagState.WordsOnly
+        every { titleTagLookup.tmdbKey(any()) } returns null
+        every { titleTagLookup.changes } returns MutableSharedFlow()
         every { libraryRepository.libraryItems } returns libraryItems
         every { watchProgressRepository.allProgress } returns allProgress
         every { watchProgressRepository.watchedItems } returns watchedItems
@@ -82,8 +118,12 @@ class CalendarViewModelTest {
         libraryRepository = libraryRepository,
         watchProgressRepository = watchProgressRepository,
         profileManager = profileManager,
+        metaRepository = metaRepository,
+        activeRatingCap = activeRatingCap,
+        activeContentFilter = activeContentFilter,
+        titleTagLookup = titleTagLookup,
         computeDispatcher = testDispatcher,
-        nowProvider = { nowEpochMs },
+        nowProvider = { now },
         zoneIdProvider = { ZoneOffset.UTC }
     )
 
@@ -416,6 +456,162 @@ class CalendarViewModelTest {
         coVerify(exactly = 3) { watchProgressRepository.getWatchedShowEpisodes() }
     }
 
+    private fun scheduleOf(vararg entries: SimklCalendarEntry) {
+        coEvery { calendarRepository.getOrRefresh(1) } returns
+            CalendarLoadResult.Ready(snapshot = snapshotWith(*entries), fromCache = true, stale = false)
+    }
+
+    private fun shownIds(vm: CalendarViewModel): List<String> =
+        (vm.uiState.value as CalendarUiState.Content).agenda.days.flatMap { day -> day.episodes.map { it.contentId } }
+
+    private fun hiding(word: String) =
+        ActiveFilter(ContentFilter(listOf(FilterPack("p", words = listOf(PackWord(word))))), preview = false)
+
+    @Test
+    fun `an age limit shows only series rated within it, unrated and failed lookups stay hidden`() = runTest(testDispatcher) {
+        val ids = listOf("tt1000001", "tt1000002", "tt1000003")
+        libraryItems.value = ids.map { librarySeries(id = it, name = it) }
+        scheduleOf(*ids.map { sampleEntry(imdbId = it) }.toTypedArray())
+        coEvery { activeRatingCap.current() } returns ContentRatingCap.STRICTEST
+        every { metaRepository.getMetaFromAllAddons(any(), any()) } answers {
+            when (secondArg<String>()) {
+                "tt1000001" -> flowOf(NetworkResult.Success(meta("tt1000001", ageRating = "TV-Y")))
+                "tt1000002" -> flowOf(NetworkResult.Success(meta("tt1000002", ageRating = "TV-MA")))
+                else -> flowOf(NetworkResult.Error("down"))
+            }
+        }
+
+        val vm = createViewModel()
+        val seen = mutableListOf<CalendarUiState>()
+        backgroundScope.launch { vm.uiState.collect { seen += it } }
+        advanceTimeBy(5_000)
+
+        assertEquals(listOf("tt1000001"), shownIds(vm))
+        assertFalse(seen.filterIsInstance<CalendarUiState.Content>().any { state ->
+            state.agenda.days.any { day -> day.episodes.any { it.contentId != "tt1000001" } }
+        })
+        vm.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a title the filters start to hide leaves the open page without being shown again`() = runTest(testDispatcher) {
+        libraryItems.value = listOf(librarySeries("tt1000001", "Sintel"), librarySeries("tt1000002", "Zombie Farm"))
+        scheduleOf(sampleEntry(imdbId = "tt1000001"), sampleEntry(imdbId = "tt1000002"))
+
+        val vm = createViewModel()
+        advanceTimeBy(5_000)
+        assertEquals(setOf("tt1000001", "tt1000002"), shownIds(vm).toSet())
+
+        val seen = mutableListOf<CalendarUiState>()
+        backgroundScope.launch { vm.uiState.drop(1).collect { seen += it } }
+        runCurrent()
+        coEvery { activeContentFilter.current() } returns hiding("zombie")
+        filterChanges.tryEmit(Unit)
+        runCurrent()
+        assertEquals(CalendarUiState.Loading, vm.uiState.value)
+        advanceTimeBy(5_000)
+
+        assertEquals(listOf("tt1000001"), shownIds(vm))
+        assertFalse(seen.filterIsInstance<CalendarUiState.Content>().any { state ->
+            state.agenda.days.any { day -> day.episodes.any { it.contentId == "tt1000002" } }
+        })
+        coVerify(exactly = 1) { calendarRepository.getOrRefresh(1) }
+        vm.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a synced series with no stored name is judged by the title its card shows`() = runTest(testDispatcher) {
+        watchedItems.value = listOf(watchedItem("tt1000001", ""), watchedItem("tt1000002", "Sintel"))
+        scheduleOf(
+            sampleEntry(imdbId = "tt1000001", showTitle = "Zombie Farm"),
+            sampleEntry(imdbId = "tt1000002")
+        )
+        coEvery { activeContentFilter.current() } returns hiding("zombie")
+
+        val vm = createViewModel()
+        advanceTimeBy(5_000)
+
+        assertEquals(listOf("tt1000002"), shownIds(vm))
+        vm.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `a page with every series hidden stops loading and reads as nothing ahead`() = runTest(testDispatcher) {
+        libraryItems.value = listOf(librarySeries("tt1000001", "Zombie Farm"))
+        scheduleOf(sampleEntry(imdbId = "tt1000001"))
+        coEvery { activeContentFilter.current() } returns hiding("zombie")
+
+        val vm = createViewModel()
+        advanceTimeBy(9_000)
+        assertEquals(CalendarUiState.Loading, vm.uiState.value)
+        advanceTimeBy(2_000)
+        assertEquals(CalendarUiState.EmptyNothingAhead, vm.uiState.value)
+        vm.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `limits that cannot be read show no titles`() = runTest(testDispatcher) {
+        libraryItems.value = listOf(librarySeries("tt1000001", "Sintel"))
+        scheduleOf(sampleEntry(imdbId = "tt1000001"))
+        coEvery { activeContentFilter.current() } throws IOException("broken pack file")
+
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value is CalendarUiState.Error)
+    }
+
+    @Test
+    fun `coming back updates what has aired without Loading and refetches only a schedule past its 6 hours`() = runTest(testDispatcher) {
+        libraryItems.value = listOf(librarySeries("tt1000001", "Sintel"))
+        scheduleOf(sampleEntry(imdbId = "tt1000001"))
+        val vm = createViewModel()
+        vm.onResume() // The first open: the running load is enough.
+        advanceUntilIdle()
+        val seen = mutableListOf<CalendarUiState>()
+        backgroundScope.launch { vm.uiState.collect { seen += it } }
+        fun aired() = (vm.uiState.value as CalendarUiState.Content).agenda.days.single().episodes.single().isAired
+        assertFalse(aired())
+        coVerify(exactly = 1) { calendarRepository.getOrRefresh(1) }
+
+        now = nowEpochMs + 60_000L
+        vm.onResume()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { calendarRepository.getOrRefresh(1) }
+
+        now = Instant.parse("2026-12-05T22:00:00Z").toEpochMilli()
+        coEvery { calendarRepository.getOrRefresh(1) } returns
+            CalendarLoadResult.Error(cause = IOException("offline"), cachedSnapshot = null)
+        vm.onResume()
+        advanceUntilIdle()
+
+        assertTrue(aired())
+        coVerify(exactly = 2) { calendarRepository.getOrRefresh(1) }
+
+        coEvery { calendarRepository.getOrRefresh(1) } returns CalendarLoadResult.Ready(
+            snapshot = snapshotWith(sampleEntry(imdbId = "tt1000001"), sampleEntry(imdbId = "tt1000001", episode = 2)),
+            fromCache = false,
+            stale = false
+        )
+        vm.onResume()
+        advanceUntilIdle()
+        assertEquals(2, shownIds(vm).size)
+        assertTrue(seen.all { it is CalendarUiState.Content })
+    }
+
+    private fun meta(id: String, ageRating: String): Meta = Meta(
+        id = id, type = ContentType.SERIES, name = id, poster = null, posterShape = PosterShape.POSTER,
+        background = null, logo = null, description = null, releaseInfo = null, imdbRating = null,
+        genres = emptyList(), runtime = null, director = emptyList(), cast = emptyList(), videos = emptyList(),
+        country = null, awards = null, language = null, links = emptyList(), ageRating = ageRating
+    )
+
+    @Test
+    fun `the episode code is season and episode, or the number alone for anime`() {
+        assertEquals("S2 E5", formatCalendarEpisodeCode(2, 5))
+        assertEquals("E1224", formatCalendarEpisodeCode(null, 1224))
+    }
+
     @Test
     fun `episode subtitle formatting handles aired, upcoming, timeless, and untitled entries`() {
         assertEquals(
@@ -512,7 +708,8 @@ class CalendarViewModelTest {
         CalendarCacheSnapshot(
             fetchedAtEpochMs = nowEpochMs,
             horizonEndEpochMs = horizonEndEpochMs,
-            entries = entries.toList()
+            entries = entries.toList(),
+            parseVersion = SimklCalendarParser.PARSE_VERSION
         )
 
     private fun sampleEntry(

@@ -14,6 +14,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.nuvio.tv.core.util.appDirectionParagraph
 
 /*
  * Spec 163 U3c: built-in Usenet in the player. A row's `usenet://<handle>` target is opened in the engine
@@ -51,7 +52,7 @@ internal fun PlayerRuntimeController.launchUsenetStream(handle: String, loadSave
         stepClock.start(SystemClock.elapsedRealtime(), stepSourcesFoundMs, url = null)
         setLoadingStatus(
             phase = "usenet_opening",
-            message = context.getString(R.string.player_usenet_opening),
+            message = textContext.getString(R.string.player_usenet_opening),
             showOverlay = true
         )
         val session = openUsenetOrNull(handle, currentSeason, currentEpisode) { reason ->
@@ -101,6 +102,7 @@ internal fun PlayerRuntimeController.openUsenetForPanelPick(
             setUsenetPanelLoading(fromEpisodePanel, loading = false)
             // The reason as a toast (the P2P refusal's pattern): the panel keeps its list, the old source plays on.
             usenetFailureMessage(reason)?.let(::showUsenetToast)
+            leaveHeldEndForSleep()
         } ?: return@launch
         // Cleared first: the switch cancels a running resolve, and this one is done.
         usenetResolveJob = null
@@ -131,7 +133,7 @@ private fun PlayerRuntimeController.setUsenetPanelLoading(fromEpisodePanel: Bool
 }
 
 private fun PlayerRuntimeController.showUsenetToast(message: String) {
-    scope.launch { android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show() }
+    scope.launch { android.widget.Toast.makeText(context, appDirectionParagraph(message), android.widget.Toast.LENGTH_LONG).show() }
 }
 
 /** A newer pick (any row) wins over a Usenet open still running for an older one. */
@@ -250,7 +252,7 @@ private fun PlayerRuntimeController.reopenUsenet(handle: String, positionMs: Lon
     val job = scope.launch(start = CoroutineStart.LAZY) {
         setLoadingStatus(
             phase = "usenet_reopening",
-            message = context.getString(R.string.player_usenet_opening),
+            message = textContext.getString(R.string.player_usenet_opening),
             showOverlay = true
         )
         val session = openUsenetOrNull(handle, currentSeason, currentEpisode) { reason -> showUsenetFailure(reason) }
@@ -281,15 +283,15 @@ internal fun List<UsenetSubtitle>.toStreamSubtitles(stream: Stream): List<Subtit
 /** The error box's words for [reason]; null for BACKGROUND (the return opens it again, no box). */
 internal fun PlayerRuntimeController.usenetFailureMessage(reason: Reason): String? = when (reason) {
     Reason.BACKGROUND -> null
-    Reason.NOT_FOUND -> context.getString(R.string.player_usenet_error_not_found)
-    Reason.DISABLED -> context.getString(R.string.player_usenet_error_disabled)
-    Reason.SETUP -> context.getString(R.string.player_usenet_error_setup)
-    Reason.PRIVATE_NETWORK -> context.getString(R.string.player_usenet_error_private_network)
-    Reason.ENGINE_MISSING -> context.getString(R.string.player_usenet_error_engine_missing)
-    Reason.ENGINE_FAILED -> context.getString(R.string.player_usenet_error_engine_failed)
-    Reason.PROVIDER -> context.getString(R.string.player_usenet_error_provider)
-    Reason.UNPLAYABLE -> context.getString(R.string.player_usenet_error_unplayable)
-    Reason.BUSY -> context.getString(R.string.player_usenet_error_busy)
+    Reason.NOT_FOUND -> textContext.getString(R.string.player_usenet_error_not_found)
+    Reason.DISABLED -> textContext.getString(R.string.player_usenet_error_disabled)
+    Reason.SETUP -> textContext.getString(R.string.player_usenet_error_setup)
+    Reason.PRIVATE_NETWORK -> textContext.getString(R.string.player_usenet_error_private_network)
+    Reason.ENGINE_MISSING -> textContext.getString(R.string.player_usenet_error_engine_missing)
+    Reason.ENGINE_FAILED -> textContext.getString(R.string.player_usenet_error_engine_failed)
+    Reason.PROVIDER -> textContext.getString(R.string.player_usenet_error_provider)
+    Reason.UNPLAYABLE -> textContext.getString(R.string.player_usenet_error_unplayable)
+    Reason.BUSY -> textContext.getString(R.string.player_usenet_error_busy)
 }
 
 /** The failure store's cause (the Sources marking) for [reason]. */

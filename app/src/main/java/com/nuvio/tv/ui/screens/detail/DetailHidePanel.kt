@@ -278,7 +278,8 @@ private fun DetailHidePanel(meta: Meta, viewModel: DetailHideViewModel, onDismis
         PanelEyebrow(text = stringResource(R.string.detail_hide_panel_title))
         ProfilePanelHead(
             title = meta.name,
-            subtitle = pluralStringResource(R.plurals.detail_hide_hidden_on, hiddenCount, hiddenCount)
+            subtitle = pluralStringResource(R.plurals.detail_hide_hidden_on, hiddenCount, hiddenCount),
+            titleIsContent = true
         ) {
             AsyncImage(
                 model = meta.poster,

@@ -31,6 +31,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -44,13 +45,13 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.metrics.performance.JankStats
 import androidx.metrics.performance.PerformanceMetricsState
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import com.nuvio.tv.R
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.auth.DeviceSessionRegistration
+import com.nuvio.tv.ui.artwork.ProvideArtworkPicks
 import com.nuvio.tv.ui.components.PanelActionRow
 import com.nuvio.tv.ui.components.marquee.MarqueeLoadingScreen
 import com.nuvio.tv.ui.components.marquee.LocalFilterPackNames
@@ -93,17 +94,25 @@ import com.nuvio.tv.ui.components.NuvioScrollDefaults
 import com.nuvio.tv.ui.components.ScreensaverOverlay
 import com.nuvio.tv.ui.navigation.Screen
 import com.nuvio.tv.livetv.data.LiveTvUserStore
+import com.nuvio.tv.livetv.ui.LiveReminderHost
+import com.nuvio.tv.livetv.ui.openLiveTvForReminder
 import com.nuvio.tv.ui.screens.account.AuthQrSignInScreen
+import com.nuvio.tv.ui.screens.profile.ProfileScreensOwner
 import com.nuvio.tv.ui.screens.profile.ProfileSelectionScreen
+import com.nuvio.tv.ui.screens.profile.StartOnLastProfile
+import com.nuvio.tv.ui.screens.profile.languageSettled
+import com.nuvio.tv.ui.screens.profile.rememberProfileNavController
 import com.nuvio.tv.ui.screens.settings.SettingsAccess
 import com.nuvio.tv.ui.screens.settings.SettingsEntry
 import com.nuvio.tv.ui.screens.settings.openSettingsAt
 import com.nuvio.tv.ui.screens.welcome.DeviceWelcomeHost
 import com.nuvio.tv.ui.screens.welcome.WhatsNewHost
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.drawsNastaliq
 import com.nuvio.tv.ui.util.LocalFastHorizontalNavigationEnabled
 import com.nuvio.tv.ui.util.LocalRecompositionHighlighterEnabled
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.scopes.ActivityRetainedScoped
 import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.delay
@@ -111,6 +120,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import android.os.SystemClock
 import androidx.compose.runtime.rememberUpdatedState
@@ -123,6 +133,8 @@ import com.nuvio.tv.core.profile.relockDue
 import kotlinx.coroutines.flow.catch
 import java.io.IOException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import com.nuvio.tv.core.util.appDirectionParagraph
 
 private data class MainUiPrefs(
     val theme: AppTheme = AppTheme.WHITE,
@@ -164,6 +176,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var activeContentFilter: ActiveContentFilter
+
+    @Inject
+    lateinit var artworkPickRepository: com.nuvio.tv.core.artwork.ArtworkPickRepository
 
     @Inject
     lateinit var launchProfileGate: com.nuvio.tv.core.profile.LaunchProfileGate
@@ -216,10 +231,11 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var packScanner: com.nuvio.tv.livetv.source.PackScanner
 
-    private val pendingDeepLinkUrl = MutableStateFlow<String?>(null)
+    @Inject
+    lateinit var pendingLaunches: PendingLaunches
 
-    /** Continue Watching launcher extras awaiting navigation; set from onCreate AND onNewIntent (G4-1). */
-    private val pendingLauncherLaunch = MutableStateFlow<ContinueWatchingLaunch?>(null)
+    /** The language this activity draws in ("" = the system's); [LocaleCache] may already hold the next one. */
+    private var drawnLocaleTag = ""
 
     private lateinit var jankStats: JankStats
 
@@ -260,9 +276,10 @@ class MainActivity : ComponentActivity() {
         // which `activity_create` closes. Once per process, like `activity_create`: a recreate() or a
         // warm relaunch would otherwise log against a stale T0.
         StartupLatencyTrace.markOnce("activity_attach")
-        val tag = LocaleCache.localeTag.takeIf { it != LocaleCache.UNSET }
+        val tag = LocaleCache.localeTag.takeIf { it != LocaleCache.UNSET }.orEmpty()
+        drawnLocaleTag = tag
 
-        if (!tag.isNullOrEmpty()) {
+        if (tag.isNotEmpty()) {
             val locale = Locale.forLanguageTag(tag)
             Locale.setDefault(locale)
             val config = Configuration(newBase.resources.configuration)
@@ -361,19 +378,21 @@ class MainActivity : ComponentActivity() {
         }
 
         // Extract extras set by the Continue Watching launcher channel preview programs.
-        // G4-1: routed through pendingLauncherLaunch so re-taps while the app is
+        // G4-1: routed through pendingLaunches so re-taps while the app is
         // already running (onNewIntent) navigate too, not just the cold onCreate read.
         // Fresh starts only (L5-11): recreate() (language change) and process-death restore
         // re-deliver the original intent, which would replay the Watch Next launch or the
         // install consent over the restored back stack. Warm deliveries reach onNewIntent.
         // A Recents relaunch of a finished task (no saved state) replays it too (Spec 164 P5, A8 N2-6).
         if (isFreshLaunchIntent(hasSavedInstanceState = savedInstanceState != null, intentFlags = intent?.flags ?: 0)) {
-            pendingLauncherLaunch.value = parseContinueWatchingLaunch(intent)
+            pendingLaunches.launcher.value = parseContinueWatchingLaunch(intent)
             captureDeepLinkIntent(intent)
         }
 
         setContent {
             var hasSelectedProfileThisSession by rememberSaveable { mutableStateOf(false) }
+            // Here, above the picker, so it is never dropped with the main UI (Spec 202 L9-01).
+            val profileScreensOwner = rememberSaveable(saver = ProfileScreensOwner.Saver) { ProfileScreensOwner() }
             // The PIN map for the two ON_START returns below, null until loaded or on a read error.
             val returnPinFlow = remember(profileLockStateDataStore) {
                 profileLockStateDataStore.pinEnabled
@@ -411,7 +430,7 @@ class MainActivity : ComponentActivity() {
                     if (notice == StartupAuthNotice.NUVIO) {
                         Toast.makeText(
                             context,
-                            context.getString(R.string.auth_notice_nuvio_logged_out),
+                            appDirectionParagraph(context.getString(R.string.auth_notice_nuvio_logged_out)),
                             Toast.LENGTH_LONG
                         ).show()
                         authSessionNoticeDataStore.consumeNotice(notice)
@@ -451,16 +470,19 @@ class MainActivity : ComponentActivity() {
             // the nullable stored id (one flow for id + readiness): until it loads the PIN state is
             // unknown, and the gate cannot check (or auto-enter) the wrong profile.
             val storedActiveProfileId by profileManager.storedActiveProfileId.collectAsState()
+            // The id just picked, until the stored one (which can trail the picker's write) catches up.
+            var pickedProfileId by remember(storedActiveProfileId) { mutableStateOf<Int?>(null) }
             val activeProfileHasPin: Boolean? = remember(storedActiveProfileId, profilePinStates) {
                 activeProfilePinState(storedActiveProfileId, profilePinStates)
             }
 
-            LaunchedEffect(hasEverSelectedProfile, activeProfileHasPin, rememberLastProfileEnabled) {
-                if (rememberLastProfileEnabled && hasEverSelectedProfile && activeProfileHasPin == false && !hasSelectedProfileThisSession) {
-                    hasSelectedProfileThisSession = true
-                    if (authManager.authState.value is AuthState.FullAccount) {
-                        startupSyncService.requestSyncNow()
-                    }
+            StartOnLastProfile(
+                due = rememberLastProfileEnabled && hasEverSelectedProfile && activeProfileHasPin == false,
+                selected = hasSelectedProfileThisSession
+            ) {
+                hasSelectedProfileThisSession = true
+                if (authManager.authState.value is AuthState.FullAccount) {
+                    startupSyncService.requestSyncNow()
                 }
             }
 
@@ -540,13 +562,16 @@ class MainActivity : ComponentActivity() {
             StartupMarkWhen(activeProfileHasPin != null, "gate_profile_lock")
             StartupMarkWhen(mainUiPrefs.loaded, "gate_ui_prefs")
 
-            val uiScalePercent by com.nuvio.tv.data.local.UiScalePreference.flow(applicationContext).collectAsState(initial = 100)
+            val uiScaleFlow = remember { com.nuvio.tv.data.local.UiScalePreference.flow(applicationContext) }
+            val uiScalePercent by uiScaleFlow.collectAsState(initial = 100)
             NuvioTheme(
                 appTheme = mainUiPrefs.theme,
                 appFont = mainUiPrefs.font,
                 amoledMode = mainUiPrefs.amoledMode,
                 amoledSurfacesMode = mainUiPrefs.amoledSurfacesMode,
-                uiScalePercent = uiScalePercent
+                uiScalePercent = uiScalePercent,
+                // The configuration the strings resolve against (attachBaseContext applies the app language).
+                nastaliq = LocalConfiguration.current.locales[0].drawsNastaliq()
             ) {
                 val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
                 val bringIntoViewSpec = if (mainUiPrefs.smoothBringIntoViewEnabled) {
@@ -679,10 +704,37 @@ class MainActivity : ComponentActivity() {
                         SideEffect { profileReturnPending = false }
                     }
 
+                    // Whose screens show. Null only on a restored process whose stored id is still loading.
+                    val screensProfileId = pickedProfileId ?: storedActiveProfileId
+                    val languageSettled = languageSettled(
+                        whosWatching = shouldShowProfileSelection,
+                        // Not before the stored list: the placeholder one enters a profile Who's watching may still replace.
+                        profileId = screensProfileId.takeIf { storedProfiles != null },
+                        drawnTag = drawnLocaleTag,
+                        tvTag = { LocaleCache.tvTag(applicationContext) },
+                        profileTag = { id -> themeDataStore.profileLanguageTagOf(id).first() },
+                        redraw = { profileId ->
+                            // The next activity reads the stored id, which can trail the pick by a moment.
+                            if (profileId != null) {
+                                withTimeoutOrNull(1_000) { profileManager.storedActiveProfileId.first { it == profileId } }
+                            }
+                            recreate()
+                        }
+                    )
+                    if (!languageSettled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(NuvioTheme.colors.Background)
+                        )
+                        return@Surface
+                    }
+
                     if (shouldShowProfileSelection) {
                         StartupFrameMark("first_frame_profile_picker")
                         ProfileSelectionScreen(
-                            onProfileSelected = {
+                            onProfileSelected = { profileId ->
+                                pickedProfileId = profileId
                                 hasSelectedProfileThisSession = true
                                 profileReturnPending = false
                                 if (authManager.authState.value is AuthState.FullAccount) {
@@ -693,7 +745,7 @@ class MainActivity : ComponentActivity() {
                         return@Surface
                     }
 
-                    if (!mainUiPrefs.loaded) {
+                    if (!mainUiPrefs.loaded || screensProfileId == null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -701,7 +753,7 @@ class MainActivity : ComponentActivity() {
                         )
                         return@Surface
                     }
-                    val pendingDeepLink by pendingDeepLinkUrl.collectAsState()
+                    val pendingDeepLink by pendingLaunches.deepLinkUrl.collectAsState()
                     // Set by the nav-level deep-link effect below. Consent gate (2026-08-26
                     // review): never install from a link without the user seeing the host and
                     // confirming.
@@ -712,7 +764,7 @@ class MainActivity : ComponentActivity() {
                         onCleared = { pendingInstallConsent = null }
                     )
 
-                    val navController = rememberNavController()
+                    val navController = rememberProfileNavController(profileScreensOwner, screensProfileId)
                     // G6: nav ViewModelStore hoisted beside its controller; see OwnedNavHostSection.
                     val navViewModelStoreOwner = remember {
                         object : ViewModelStoreOwner {
@@ -821,14 +873,14 @@ class MainActivity : ComponentActivity() {
                     // Navigate to content when launched from the Continue Watching channel row.
                     // G4-1: keyed on the pending launch (like the deep-link effect below) so
                     // launcher taps while the app is open navigate instead of being dropped.
-                    val launcherLaunch by pendingLauncherLaunch.collectAsState()
+                    val launcherLaunch by pendingLaunches.launcher.collectAsState()
                     LaunchedEffect(navController, launcherLaunch) {
                         val launch = launcherLaunch ?: return@LaunchedEffect
                         // Spec 158 D1: a limited profile opens the title's Detail, which blocks or
                         // offers it. Read before the launch is cleared: clearing it changes this
                         // effect's key and would cancel the read.
                         val mustOpenDetail = launchProfileGate.mustOpenDetail()
-                        pendingLauncherLaunch.value = null
+                        pendingLaunches.launcher.value = null
                         if (!mustOpenDetail && launch.launchMode == "stream" && !launch.videoId.isNullOrBlank() && launch.name != null) {
                             navController.navigate(
                                 Screen.Stream.createRoute(
@@ -858,18 +910,18 @@ class MainActivity : ComponentActivity() {
                         val url = pendingDeepLink ?: return@LaunchedEffect
                         when (val deepLink = DeepLinkParser.parse(url)) {
                             is AppDeepLink.Meta -> {
-                                pendingDeepLinkUrl.value = null
+                                pendingLaunches.deepLinkUrl.value = null
                                 openDetail(deepLink.id, deepLink.type)
                             }
                             is AppDeepLink.AddonInstall -> {
-                                pendingDeepLinkUrl.value = null
+                                pendingLaunches.deepLinkUrl.value = null
                                 navController.navigate(Screen.AddonManager.route) {
                                     launchSingleTop = true
                                 }
                                 pendingInstallConsent = deepLink.manifestUrl
                             }
                             null -> {
-                                pendingDeepLinkUrl.value = null
+                                pendingLaunches.deepLinkUrl.value = null
                             }
                         }
                     }
@@ -1000,26 +1052,33 @@ class MainActivity : ComponentActivity() {
                             LocalMarqueeToast provides toast,
                             LocalFilterPackNames provides activeFilter?.ownPackNames.orEmpty()
                         ) {
-                            TopBarScaffold(
-                                navController = navController,
-                                navViewModelStoreOwner = navViewModelStoreOwner,
-                                startDestination = Screen.Home.route,
-                                currentRoute = currentRoute,
-                                tabs = topBarTabs,
-                                blockedRoutes = blockedTopBarRoutes,
-                                onBlockedRoute = onBlockedTopBarRoute,
-                                profile = topBarProfile,
-                                onSwitchProfile = { hasSelectedProfileThisSession = false },
-                                onNavigate = { optimisticRoute = it },
-                                onExitApp = {
-                                    finishAffinity()
-                                    finishAndRemoveTask()
-                                },
-                                showUpdate = showUpdatePill,
-                                pulseUpdate = pulseUpdatePill,
-                                onUpdatePulsed = updateController::pillPulsed,
-                                previewingName = previewingName
-                            )
+                            // Spec 211 P2: this profile's picked artwork, for everything drawn below.
+                            ProvideArtworkPicks(
+                                storedProfileId = storedActiveProfileId,
+                                pickedProfileId = pickedProfileId,
+                                picksFor = artworkPickRepository::picksFor
+                            ) {
+                                TopBarScaffold(
+                                    navController = navController,
+                                    navViewModelStoreOwner = navViewModelStoreOwner,
+                                    startDestination = Screen.Home.route,
+                                    currentRoute = currentRoute,
+                                    tabs = topBarTabs,
+                                    blockedRoutes = blockedTopBarRoutes,
+                                    onBlockedRoute = onBlockedTopBarRoute,
+                                    profile = topBarProfile,
+                                    onSwitchProfile = { hasSelectedProfileThisSession = false },
+                                    onNavigate = { optimisticRoute = it },
+                                    onExitApp = {
+                                        finishAffinity()
+                                        finishAndRemoveTask()
+                                    },
+                                    showUpdate = showUpdatePill,
+                                    pulseUpdate = pulseUpdatePill,
+                                    onUpdatePulsed = updateController::pillPulsed,
+                                    previewingName = previewingName
+                                )
+                            }
                         }
 
                         val autoNextOverlay by externalPlaybackTracker.autoNextOverlay.collectAsState()
@@ -1077,6 +1136,22 @@ class MainActivity : ComponentActivity() {
                             },
                             tipLink = cardTipLink
                         )
+                        // Spec 225 D4: a Live TV reminder's card, over whatever shows once past every gate above.
+                        LiveReminderHost(
+                            onWatch = {
+                                // The card is its own window: this press never reached dispatchKeyEvent.
+                                if (screensaverController.overlayVisible.value) {
+                                    idleProfileReturn.onScreensaverDismissed(profileManager.returnToPickerEnabled.value == true)
+                                    screensaverController.notifyWake()
+                                }
+                                // As Back does: the next episode must not take the viewer off the channel.
+                                if (externalPlaybackTracker.autoNextOverlay.value != null) {
+                                    externalPlaybackTracker.dismissAutoNextOverlay()
+                                }
+                                if (actualRoute != Screen.LiveTv.route) optimisticRoute = Screen.LiveTv.route
+                                openLiveTvForReminder(navController)
+                            }
+                        )
                         MarqueeToastHost(state = toast, modifier = Modifier.align(Alignment.BottomCenter))
                     }
                 }
@@ -1113,23 +1188,8 @@ class MainActivity : ComponentActivity() {
         // so the shortcut was inert whenever the app was already running.
         // Conditional write mirrors captureDeepLinkIntent: a plain MAIN re-launch
         // (no extras) must not cancel a still-pending episode launch.
-        parseContinueWatchingLaunch(intent)?.let { pendingLauncherLaunch.value = it }
+        parseContinueWatchingLaunch(intent)?.let { pendingLaunches.launcher.value = it }
     }
-
-    /** Launcher-channel extras for one pending Continue Watching navigation (G4-1). */
-    private data class ContinueWatchingLaunch(
-        val contentId: String,
-        val contentType: String,
-        val launchMode: String?,
-        val videoId: String?,
-        val name: String?,
-        val poster: String?,
-        val backdrop: String?,
-        val logo: String?,
-        val season: Int?,
-        val episode: Int?,
-        val episodeTitle: String?
-    )
 
     private fun parseContinueWatchingLaunch(intent: Intent?): ContinueWatchingLaunch? {
         val contentId = intent?.getStringExtra("contentId") ?: return null
@@ -1151,7 +1211,7 @@ class MainActivity : ComponentActivity() {
 
     private fun captureDeepLinkIntent(intent: Intent?) {
         val url = intent?.dataString?.trim()?.takeIf(String::isNotBlank) ?: return
-        pendingDeepLinkUrl.value = url
+        pendingLaunches.deepLinkUrl.value = url
     }
 
     /**
@@ -1161,15 +1221,17 @@ class MainActivity : ComponentActivity() {
      */
     private fun installConsentedAddon(manifestUrl: String) {
         lifecycleScope.launch {
-            Toast.makeText(this@MainActivity, getString(R.string.addon_installing), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@MainActivity, appDirectionParagraph(getString(R.string.addon_installing)), Toast.LENGTH_SHORT).show()
             val result = deepLinkHandler.installAddon(manifestUrl)
-            Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_LONG).show()
+            Toast.makeText(this@MainActivity, appDirectionParagraph(result.message), Toast.LENGTH_LONG).show()
         }
     }
 
     override fun onPause() {
         super.onPause()
         if (::jankStats.isInitialized) jankStats.isTrackingEnabled = false
+        // Closed from a profile with its own language: the next open starts at Who's watching, in the TV's.
+        if (isFinishing) LocaleCache.localeTag = LocaleCache.tvTag(this)
     }
 
     // Intercept Back at the Activity level, before any Compose BackHandler, so the auto-next loader
@@ -1427,15 +1489,47 @@ private fun AddonInstallConsentDialog(
     }
 }
 
+/** Launcher-channel extras for one pending Continue Watching navigation (G4-1). */
+internal data class ContinueWatchingLaunch(
+    val contentId: String,
+    val contentType: String,
+    val launchMode: String?,
+    val videoId: String?,
+    val name: String?,
+    val poster: String?,
+    val backdrop: String?,
+    val logo: String?,
+    val season: Int?,
+    val episode: Int?,
+    val episodeTitle: String?
+)
+
+/**
+ * Launches waiting for the main UI (behind Who's watching, say). Outlives a recreate: entering a profile with its own
+ * language redraws the activity before the main UI has acted on them (Spec 222 X3-05).
+ */
+@ActivityRetainedScoped
+class PendingLaunches @Inject constructor() {
+    val deepLinkUrl = MutableStateFlow<String?>(null)
+
+    /** Continue Watching launcher extras; set from onCreate AND onNewIntent (G4-1). */
+    internal val launcher = MutableStateFlow<ContinueWatchingLaunch?>(null)
+}
+
 object LocaleCache {
     const val UNSET = "__UNSET__"
 
-    /** Where the chosen app language lives: a SharedPreferences file read before any Activity. */
+    /** Where this TV's App language lives: a SharedPreferences file read before any Activity. */
     const val PREFS_NAME = "app_locale"
     const val PREFS_KEY_TAG = "locale_tag"
 
+    /** The language in use ("" = the system's): the entered profile's own, else this TV's ([tvTag]). */
     @Volatile
     var localeTag: String = UNSET
+
+    /** This TV's App language, for Who's watching and every profile without its own; "" = the system's. */
+    fun tvTag(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREFS_KEY_TAG, null).orEmpty()
 }
 
 /**

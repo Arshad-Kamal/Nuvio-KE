@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -69,13 +71,18 @@ import com.nuvio.tv.core.calendar.CalendarAgenda
 import com.nuvio.tv.core.calendar.CalendarAgendaDay
 import com.nuvio.tv.core.calendar.CalendarAgendaEpisode
 import com.nuvio.tv.core.calendar.CalendarEpisodeChip
+import com.nuvio.tv.ui.artwork.LocalArtworkPicks
 import com.nuvio.tv.ui.components.marquee.MarqueeCard
 import com.nuvio.tv.ui.components.marquee.MarqueeCardTick
 import com.nuvio.tv.ui.components.marquee.MarqueeChip
 import com.nuvio.tv.ui.components.marquee.MarqueeMessage
 import com.nuvio.tv.ui.components.rememberAmbientAccentProvider
+import com.nuvio.tv.ui.screens.home.MarqueeImageSpec
+import com.nuvio.tv.ui.screens.home.landscapePickSpec
+import com.nuvio.tv.ui.screens.home.rememberTitledPickShown
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.theme.forContent
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -113,12 +120,17 @@ private val AIR_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern(
 
 @Composable
 fun CalendarScreen(
-    onNavigateToDetail: (contentId: String, season: Int, episode: Int, backdropUrl: String?) -> Unit,
+    onNavigateToDetail: (contentId: String, season: Int?, episode: Int?, backdropUrl: String?) -> Unit,
     onOpenLibrary: () -> Unit,
     viewModel: CalendarViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val contentFocusRequester = LocalContentFocusRequester.current
+
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onResume()
+        onPauseOrDispose { }
+    }
 
     when (val state = uiState) {
         CalendarUiState.Loading -> CalendarLoadingSkeleton()
@@ -155,7 +167,8 @@ fun CalendarScreen(
                 onNavigateToDetail(
                     episode.contentId,
                     episode.season,
-                    episode.episode,
+                    // An anime number is not one of the series page's episodes: open the page only.
+                    episode.episode.takeIf { episode.season != null },
                     episode.backdropUrl ?: episode.posterUrl
                 )
             }
@@ -174,12 +187,13 @@ private fun CalendarAgendaContent(
     val safeHorizontal = NuvioTheme.layout.tvSafeHorizontal
     val contentTop = marquee.topBar.contentTop
 
-    val entryArtUrl = agenda.days.getOrNull(agenda.entryFocusDayIndex)
+    val entryArt = agenda.days.getOrNull(agenda.entryFocusDayIndex)
         ?.episodes
         ?.getOrNull(agenda.entryFocusEpisodeIndex)
-        ?.let { it.backdropUrl ?: it.posterUrl }
-    val focusedArt = rememberSettledValue(entryArtUrl, CALENDAR_ART_SETTLE_MS)
-    val accent = rememberAmbientAccentProvider(focusedArt.settled.value)
+        ?.art
+    val focusedArt = rememberSettledValue(entryArt, CALENDAR_ART_SETTLE_MS)
+    val settledArt = focusedArt.settled.value
+    val accent = rememberAmbientAccentProvider(settledArt?.url, settledArt?.let { rememberCalendarPick(it) }?.url)
 
     val today = agenda.days.firstOrNull { it.isToday }?.date ?: LocalDate.now()
     val verticalListState = rememberLazyListState(
@@ -231,7 +245,7 @@ private fun CalendarAgendaContent(
                 accent = accent,
                 safeHorizontal = safeHorizontal,
                 onEpisodeFocused = { episode ->
-                    focusedArt.offer(episode.backdropUrl ?: episode.posterUrl)
+                    focusedArt.offer(episode.art)
                 },
                 onEpisodeClick = onEpisodeClick
             )
@@ -298,7 +312,7 @@ private fun CalendarDayRow(
         ) {
             itemsIndexed(
                 items = day.episodes,
-                key = { _, ep -> "${ep.contentId}:${ep.season}:${ep.episode}" }
+                key = { _, ep -> ep.key }
             ) { episodeIndex, episode ->
                 val isDownTargetCard = isDownTargetRow && episodeIndex == downTargetEpisodeIndex
                 CalendarEpisodeCard(
@@ -385,6 +399,22 @@ private fun CalendarDateColumn(
     }
 }
 
+/** The card's own picture, and what the series' picks are found and drawn by; they are looked up when drawing. */
+@Immutable
+private data class CalendarArt(val url: String?, val titleKeys: Set<String>, val seriesName: String)
+
+private val CalendarAgendaEpisode.art: CalendarArt get() = CalendarArt(backdropUrl ?: posterUrl, titleKeys, seriesName)
+
+/** The viewer's made poster, landscape or backdrop pick for a card of [art] (Spec 211 D10, 212 T2); null = none. */
+@Composable
+private fun rememberCalendarPick(art: CalendarArt): MarqueeImageSpec? {
+    val home = NuvioTheme.marquee.home
+    val picks = LocalArtworkPicks.current
+    return remember(art, picks.drawn, home) {
+        landscapePickSpec(art.url, art.titleKeys, art.seriesName, home.landscapeCardWidth, home.landscapeCardHeight, picks)
+    }
+}
+
 @Composable
 private fun CalendarEpisodeCard(
     episode: CalendarAgendaEpisode,
@@ -399,19 +429,20 @@ private fun CalendarEpisodeCard(
     val density = LocalDensity.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val imageUrl = episode.backdropUrl ?: episode.posterUrl
-    val imageModel = remember(context, imageUrl, density, home.landscapeCardWidth, home.landscapeCardHeight) {
-        imageUrl?.let { url ->
-            val widthPx = with(density) { home.landscapeCardWidth.roundToPx() }.coerceAtLeast(1)
-            val heightPx = with(density) { home.landscapeCardHeight.roundToPx() }.coerceAtLeast(1)
+    val art = episode.art
+    val pick = rememberCalendarPick(art)
+    val imageModel = remember(context, art.url, pick, density, home.landscapeCardWidth, home.landscapeCardHeight) {
+        val widthPx = with(density) { home.landscapeCardWidth.roundToPx() }.coerceAtLeast(1)
+        val heightPx = with(density) { home.landscapeCardHeight.roundToPx() }.coerceAtLeast(1)
+        val builder = pick?.request(context, widthPx, heightPx) ?: art.url?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
                 .size(width = widthPx, height = heightPx)
                 .scale(Scale.FILL)
-                .crossfade(false)
-                .build()
         }
+        builder?.crossfade(false)?.build()
     }
+    var titledPickShown by rememberTitledPickShown(pick, imageModel)
 
     val airedOnlyLabel = stringResource(R.string.calendar_aired_only)
     val subtitle = formatCalendarEpisodeSubtitle(
@@ -441,6 +472,9 @@ private fun CalendarEpisodeCard(
                 placeholder = CARD_BACKING_PAINTER,
                 error = CARD_BACKING_PAINTER,
                 contentScale = ContentScale.Crop,
+                onSuccess = if (pick?.anyTitled != true) null else { loaded ->
+                    titledPickShown = pick.isTitled(loaded.result.request.data)
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
@@ -489,13 +523,16 @@ private fun CalendarEpisodeCard(
                     bottom = CARD_TEXT_BOTTOM_INSET
                 )
         ) {
-            Text(
-                text = episode.seriesName,
-                style = NuvioTheme.textStyles.cardLabel,
-                color = NuvioTheme.colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            // An anime name says which season its number counts in, which no picture of the series does.
+            if (!titledPickShown || episode.season == null) {
+                Text(
+                    text = episode.seriesName,
+                    style = NuvioTheme.textStyles.cardLabel.forContent(),
+                    color = NuvioTheme.colors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (subtitle.isNotEmpty()) {
                 Text(
                     text = subtitle,
@@ -585,7 +622,9 @@ private fun SkeletonDayRow(
     }
 }
 
-internal fun formatCalendarEpisodeCode(season: Int, episode: Int): String = "S$season E$episode"
+/** "S2 E5", or "E1224" for an anime episode (Spec 203 D5). */
+internal fun formatCalendarEpisodeCode(season: Int?, episode: Int): String =
+    if (season == null) "E$episode" else "S$season E$episode"
 
 internal fun formatCalendarEpisodeSubtitle(
     isAired: Boolean,

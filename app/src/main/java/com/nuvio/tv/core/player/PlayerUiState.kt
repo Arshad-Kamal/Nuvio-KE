@@ -5,6 +5,7 @@ import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.LibassRenderType
 import com.nuvio.tv.data.local.OsdControlsLayout
 import com.nuvio.tv.data.local.StreamAutoPlayMode
+import com.nuvio.tv.data.local.SubtitleBoxCorners
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
 import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.data.local.SubtitleStyleSettings
@@ -21,7 +22,8 @@ import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.model.SourceChipItem
 
 enum class PlayerExitReason {
-    StillWatchingPrompt
+    StillWatchingPrompt,
+    SleepTimer
 }
 
 sealed interface PostPlayMode {
@@ -71,6 +73,8 @@ data class PlayerUiState(
     val currentStreamUsenetHandle: String? = null,
     val backdrop: String? = null,
     val logo: String? = null,
+    /** The poster the viewer picked (Spec 224), for the media session only; the route and what is saved keep the original. */
+    val pickedPoster: String? = null,
     val description: String? = null,
     val castMembers: List<MetaCastMember> = emptyList(),
     /** Title facts for the loading screen and pause overlay (26/B5): the meta's genres and scores,
@@ -133,7 +137,11 @@ data class PlayerUiState(
     val autoSyncedSubtitleKey: String? = null,
     /** Spec 108 (D4 Q4): a confirmed no fit waits for the player's Marquee toast. */
     val autoSyncNoFitNoticePending: Boolean = false,
+    /** Spec 222 X3-08: a hold of the Subtitles button switched them; its message waits for the OSD. */
+    val subtitleHoldNotice: SubtitleHoldNotice? = null,
     val showSpeedPanel: Boolean = false,
+    /** Spec 222 X3-01: the sleep timer's times, opened from the More tray. */
+    val showSleepPanel: Boolean = false,
     /** F3 chapter list (Spec 25 U6f), opened from the More tray's Chapters pill. */
     val showChaptersPanel: Boolean = false,
     val showMoreDialog: Boolean = false,
@@ -149,6 +157,15 @@ data class PlayerUiState(
     val addonSubtitles: List<Subtitle> = emptyList(),
     val isLoadingAddonSubtitles: Boolean = false,
     val selectedAddonSubtitle: Subtitle? = null,
+    /**
+     * Spec 222 X3-09: the file sent from a phone for this video. Never in [addonSubtitles]: the automatic pick and
+     * AutoSync's alternatives must not see it. Selected, it is [selectedAddonSubtitle] like any other.
+     */
+    val phoneSubtitle: Subtitle? = null,
+    /** Counts the files that arrived and were picked, so an open Subtitles panel ticks them (not one a start finds). */
+    val phoneSubtitleArrivals: Int = 0,
+    /** Spec 222 X3-11: the second subtitle, small at the top; null when off or when its choice has no match here. */
+    val secondSubtitle: Subtitle? = null,
     val installedSubtitleAddonOrder: List<String> = emptyList(),
     // Episodes/streams side panel (for series)
     val showEpisodesPanel: Boolean = false,
@@ -229,6 +246,8 @@ data class PlayerUiState(
     /** Set while a Previous press finds a source: the post-play card shows it as "Previous episode"
      *  (Spec 45 P1). Kept apart from [postPlayMode], whose auto-play and focus rules are Next's. */
     val previousEpisodeSearch: NextEpisodeInfo? = null,
+    /** The episode panel, when open, was opened by the viewer's own Next or Previous finding no source by itself. */
+    val episodePickerByViewerSwitch: Boolean = false,
     val streamAutoPlayMode: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL,
     val streamAutoPlayNextEpisodeEnabled: Boolean = false,
     val streamAutoPlayPreferBingeGroupForNextEpisode: Boolean = false,
@@ -301,6 +320,9 @@ data class PlayerUiState(
 
     /** The factor controls and panels over the video draw at (1 = undimmed). */
     val playerControlsBrightness: Float get() = subtitleStyle.playerControlsBrightness(isHdrOutput)
+
+    /** The viewer's own Next or Previous found no source by itself, and the panel it opened is still on screen. */
+    val viewerSwitchPickerOpen: Boolean get() = showEpisodesPanel && episodePickerByViewerSwitch
 }
 
 /** The network test holding this start: the [service] being checked and the 1-based [step] running (0 = probing). */
@@ -371,7 +393,12 @@ sealed class PlayerEvent {
     data class OnSetCenterMixLevelDb(val db: Int) : PlayerEvent()
     data class OnSelectSubtitleTrack(val index: Int) : PlayerEvent()
     data object OnDisableSubtitles : PlayerEvent()
+    /** Spec 222 X3-08: a hold of the Subtitles button: off, or back on. */
+    data object OnHoldSubtitles : PlayerEvent()
+    data object OnSubtitleHoldNoticeShown : PlayerEvent()
     data class OnSelectAddonSubtitle(val subtitle: Subtitle) : PlayerEvent()
+    /** Spec 222 X3-11: the second subtitle; null = Off. */
+    data class OnSelectSecondSubtitle(val subtitle: Subtitle?) : PlayerEvent()
     data class OnSetPlaybackSpeed(val speed: Float) : PlayerEvent()
     data object OnToggleControls : PlayerEvent()
     data object OnShowAudioOverlay : PlayerEvent()
@@ -391,6 +418,8 @@ sealed class PlayerEvent {
     data class OnAdjustSubtitleDelay(val deltaMs: Int, val showOverlay: Boolean = true) : PlayerEvent()
     data class OnResetSubtitleDelay(val showOverlay: Boolean = true) : PlayerEvent()
     data object OnShowSpeedPanel : PlayerEvent()
+    data object OnShowSleepPanel : PlayerEvent()
+    data class OnSetSleepTimer(val choice: SleepChoice) : PlayerEvent()
     data object OnShowChaptersPanel : PlayerEvent()
     data object OnShowMoreDialog : PlayerEvent()
     data object OnDismissMoreDialog : PlayerEvent()
@@ -439,6 +468,8 @@ sealed class PlayerEvent {
     data class OnSetSubtitleBold(val bold: Boolean) : PlayerEvent()
     /** Spec 172 S2: writes the preset's six style fields at once. */
     data class OnSetSubtitlePreset(val preset: SubtitleStylePreset) : PlayerEvent()
+    /** Spec 213: the background box's corners (ExoPlayer only). */
+    data class OnSetSubtitleBoxCorners(val corners: SubtitleBoxCorners) : PlayerEvent()
     data class OnSetSubtitleEdgeStyle(val style: SubtitleEdgeStyle) : PlayerEvent()
     data class OnSetSubtitleOutlineColor(val color: Int) : PlayerEvent()
     /** Spec 172 S4: the Outline width level (the store clamps 1..5). */

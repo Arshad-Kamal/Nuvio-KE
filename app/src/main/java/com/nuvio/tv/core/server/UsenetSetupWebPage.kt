@@ -2,6 +2,7 @@ package com.nuvio.tv.core.server
 
 import android.content.Context
 import com.nuvio.tv.R
+import com.nuvio.tv.core.util.withAppLocale
 
 /**
  * The phone page of [UsenetSetupServer] (Spec 163 U4, sandbox `spec-163-built-in-sources` stages u5-phone and
@@ -23,13 +24,14 @@ object UsenetSetupWebPage {
         fun text(id: Int): String = context.getString(id).jsEscaped()
         return """
 <!DOCTYPE html>
-<html>
+<html ${context.htmlLangDir()}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title></title>
 <style>
+${RTL_INPUT_CSS}
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
   html, body { background: #000; color: #fff; min-height: 100%; }
@@ -86,16 +88,16 @@ object UsenetSetupWebPage {
     <h1 id="sTitle"></h1>
     <p class="sub" id="sSub"></p>
     <div class="lbl" data-t="address"></div>
-    <input id="sHost" class="fld" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="news.example.com">
+    <input id="sHost" dir="ltr" data-ph="ltr" class="fld" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="news.example.com">
     <div class="row">
-      <div><div class="lbl" data-t="port"></div><input id="sPort" class="fld" type="number" inputmode="numeric" value="563"></div>
-      <div><div class="lbl" data-t="connections"></div><input id="sConn" class="fld" type="number" inputmode="numeric" value="8"></div>
+      <div><div class="lbl" data-t="port"></div><input id="sPort" dir="ltr" class="fld" type="number" inputmode="numeric" value="563"></div>
+      <div><div class="lbl" data-t="connections"></div><input id="sConn" dir="ltr" class="fld" type="number" inputmode="numeric" value="8"></div>
     </div>
     <div class="chips"><button type="button" class="chip on" id="sTls" data-t="tls"></button></div>
     <div class="lbl" data-t="username"></div>
-    <input id="sUser" class="fld" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <input id="sUser" dir="ltr" class="fld" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
     <div class="lbl" data-t="password"></div>
-    <input id="sPass" class="fld" type="password" autocomplete="off">
+    <input id="sPass" dir="ltr" class="fld" type="password" autocomplete="off">
     <div class="lbl" data-t="role"></div>
     <div class="chips"><button type="button" class="chip on" id="sMain" data-t="main"></button><button type="button" class="chip" id="sBackup" data-t="backup"></button></div>
     <button type="button" class="lnk" id="sTest" data-t="test"></button>
@@ -104,11 +106,11 @@ object UsenetSetupWebPage {
     <h1 id="iTitle"></h1>
     <p class="sub" id="iSub"></p>
     <div class="lbl" data-t="address"></div>
-    <input id="iUrl" class="fld" type="url" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://">
+    <input id="iUrl" dir="ltr" data-ph="ltr" class="fld" type="url" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://">
     <div class="lbl" data-t="apiPath"></div>
-    <input id="iPath" class="fld" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="/api">
+    <input id="iPath" dir="ltr" class="fld" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" value="/api">
     <div class="lbl" data-t="apiKey"></div>
-    <input id="iKey" class="fld" type="password" autocomplete="off">
+    <input id="iKey" dir="ltr" class="fld" type="password" autocomplete="off">
     <button type="button" class="lnk" id="iTest" data-t="test"></button>
   </section>
   <section id="saved" hidden>

@@ -16,9 +16,12 @@ const val YEAR_SEASON_MIN: Int = 1900
 fun isYearSeason(season: Int): Boolean = season >= YEAR_SEASON_MIN
 
 /**
- * One scheduled TV episode decoded from Simkl's `calendar/v2/tv.json` feed and joined with its
+ * One scheduled episode decoded from one of Simkl's calendar feeds ([SimklCalendarFeed]) and joined with its
  * show metadata. Entries without an IMDb or TMDB ID are dropped by [SimklCalendarParser] because
  * they cannot be matched to a followed series.
+ *
+ * [season] is null for an anime episode: [episode] then counts within that Simkl title, which can be
+ * one season of the followed series, so it matches none of its season and episode numbers.
  */
 @Serializable
 data class SimklCalendarEntry(
@@ -28,7 +31,7 @@ data class SimklCalendarEntry(
     val showTitle: String,
     val posterPath: String?,
     val fanartPath: String? = null,
-    val season: Int,
+    val season: Int?,
     val episode: Int,
     val episodeTitle: String?,
     val airInstantEpochMs: Long?,
@@ -37,15 +40,19 @@ data class SimklCalendarEntry(
 ) {
     /** Whether [season] is a calendar-year season rather than a sequentially numbered season. */
     val isYearSeason: Boolean
-        get() = isYearSeason(season)
+        get() = season != null && isYearSeason(season)
+
+    val isAnime: Boolean
+        get() = season == null
 }
 
 /**
- * Per-profile on-disk cache of the parsed Simkl TV calendar plus refresh backoff metadata.
+ * Per-profile on-disk cache of the parsed Simkl calendar plus refresh backoff metadata.
  *
  * When a refresh fails while a valid snapshot exists (`fetchedAtEpochMs > 0`), [entries],
  * [fetchedAtEpochMs], and [horizonEndEpochMs] are preserved untouched and only
- * [consecutiveFailures] and [nextRetryAtEpochMs] advance.
+ * [consecutiveFailures] and [nextRetryAtEpochMs] advance. They also advance when only the anime feed
+ * failed; the TV entries are then new and the anime entries the previous ones.
  *
  * [parseVersion] is the [SimklCalendarParser.PARSE_VERSION] the [entries] were parsed under; a
  * cache from an older parser is never fresh, so an update refetches at once instead of keeping the
@@ -59,7 +66,13 @@ data class CalendarCacheSnapshot(
     val consecutiveFailures: Int = 0,
     val nextRetryAtEpochMs: Long = 0L,
     val parseVersion: Int = 0
-)
+) {
+    /** Needs no refresh yet: young enough, from this parser, and no feed is waiting for a retry. */
+    fun isFresh(nowEpochMs: Long): Boolean =
+        parseVersion == SimklCalendarParser.PARSE_VERSION &&
+            nextRetryAtEpochMs == 0L &&
+            (nowEpochMs - fetchedAtEpochMs) in 0L until CalendarRepository.CACHE_TTL_MS
+}
 
 /** Result of loading or refreshing the Simkl calendar for a profile. */
 sealed interface CalendarLoadResult {

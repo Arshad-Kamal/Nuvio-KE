@@ -1,5 +1,9 @@
 package com.nuvio.tv.core.tmdb
 
+import android.content.Context
+import com.nuvio.tv.R
+import com.nuvio.tv.core.util.appLanguageContext
+import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
 import com.nuvio.tv.core.util.getOrNullUnlessCancelled
 import com.nuvio.tv.core.util.getOrStartShared
@@ -75,10 +79,13 @@ private const val COLLECTION_REF_CACHE_SIZE = 128
 class TmdbMetadataService(
     private val tmdbApi: TmdbApi,
     private val ioDispatcher: CoroutineDispatcher,
-    private val apiKeys: TmdbApiKeySource
+    private val apiKeys: TmdbApiKeySource,
+    /** The shown name of a person, company or network TMDB sends none for, in the app language (Spec 192 D10). */
+    private val unknownName: () -> String
 ) {
     @Inject
-    constructor(tmdbApi: TmdbApi, apiKeys: TmdbApiKeySource) : this(tmdbApi, Dispatchers.IO, apiKeys)
+    constructor(tmdbApi: TmdbApi, apiKeys: TmdbApiKeySource, @ApplicationContext context: Context) :
+        this(tmdbApi, Dispatchers.IO, apiKeys, { context.appLanguageContext().getString(R.string.tmdb_name_unknown) })
 
     // Shared enrichment requests run here, not in the first caller's coroutine, so a
     // cancelled caller never cancels the request other callers are awaiting.
@@ -767,7 +774,7 @@ class TmdbMetadataService(
             header = tmdbHeader ?: TmdbEntityHeader(
                 id = entityId,
                 kind = entityKind,
-                name = fallbackHeaderName ?: "Unknown",
+                name = fallbackHeaderName ?: unknownName(),
                 logo = null,
                 originCountry = null,
                 secondaryLabel = null,
@@ -805,7 +812,7 @@ class TmdbMetadataService(
                             kind = entityKind,
                             name = body.name?.takeIf { it.isNotBlank() }
                                 ?: fallbackName?.takeIf { it.isNotBlank() }
-                                ?: "Unknown",
+                                ?: unknownName(),
                             logo = tmdbImageUrl(body.logoPath, size = "w500"),
                             originCountry = body.originCountry?.takeIf { it.isNotBlank() },
                             secondaryLabel = body.headquarters?.takeIf { it.isNotBlank() },
@@ -824,7 +831,7 @@ class TmdbMetadataService(
                             kind = entityKind,
                             name = body.name?.takeIf { it.isNotBlank() }
                                 ?: fallbackName?.takeIf { it.isNotBlank() }
-                                ?: "Unknown",
+                                ?: unknownName(),
                             logo = tmdbImageUrl(body.logoPath, size = "w500"),
                             originCountry = body.originCountry?.takeIf { it.isNotBlank() },
                             secondaryLabel = body.headquarters?.takeIf { it.isNotBlank() },
@@ -1118,7 +1125,7 @@ class TmdbMetadataService(
 
                 val allCredits = credits?.cast.orEmpty().map { it.toRawPersonCredit() } +
                     credits?.crew.orEmpty().map { it.toRawPersonCredit() }
-                val name = person.name ?: "Unknown"
+                val name = person.name ?: unknownName()
 
                 val detail = PersonDetail(
                     tmdbId = person.id,

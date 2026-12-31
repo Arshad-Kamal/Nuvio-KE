@@ -122,6 +122,25 @@ enum class CardChipTone {
     PREMIERE
 }
 
+/** One corner chip a card draws, in [tone]. */
+internal data class CardChip(val text: String, val tone: CardChipTone = CardChipTone.DEFAULT)
+
+/**
+ * The corner chips a card draws, in order. A landscape card shows [ModernCarouselItem.cornerLabel] and,
+ * after it, the trailing premiere countdown (Spec 175 D7). A poster card's chip room is too narrow for
+ * "NEW EPISODE · S1 E1" or the premiere pair (widths in Spec 191 D1), so it shows the episode code
+ * alone, or a premiere's countdown alone; the focused card's hero keeps the status words.
+ */
+internal fun ModernCarouselItem.cornerChips(posterCard: Boolean): List<CardChip> {
+    val primary = cornerLabel?.takeIf { it.isNotBlank() } ?: return emptyList()
+    val trailing = cornerLabelTrailing?.takeIf { it.isNotBlank() }?.let { CardChip(it, cornerLabelTone) }
+    return when {
+        !posterCard -> listOfNotNull(CardChip(primary), trailing)
+        trailing != null -> listOf(trailing)
+        else -> listOf(CardChip(cornerLabelShort?.takeIf { it.isNotBlank() } ?: primary))
+    }
+}
+
 @Immutable
 data class ModernCarouselItem(
     val key: String,
@@ -132,6 +151,8 @@ data class ModernCarouselItem(
     val payload: ModernPayload,
     val metaPreview: MetaPreview? = null,
     val cornerLabel: String? = null,
+    /** Spec 191 D1: [cornerLabel] without its status words (the episode code), for poster-shaped cards. */
+    val cornerLabelShort: String? = null,
     val cornerLabelTrailing: String? = null,
     val cornerLabelTone: CardChipTone = CardChipTone.DEFAULT,
     val progressFraction: Float? = null,
@@ -421,7 +442,7 @@ internal fun buildContinueWatchingItem(
     // Card chip (Marquee): the episode code for a series in progress, "S1 E1" + trailing
     // "TODAY"/"IN N DAYS" chip for an unaired premiere (Spec 175 D7), "<status> · code" for other
     // Next Up; movies carry none.
-    val cornerLabel = when (item) {
+    val episodeCode = when (item) {
         is ContinueWatchingItem.InProgress -> {
             val s = item.progress.season
             val e = item.progress.episode
@@ -431,18 +452,16 @@ internal fun buildContinueWatchingItem(
                 null
             }
         }
-        is ContinueWatchingItem.NextUp -> {
-            val episodeCode = context.getString(
-                R.string.season_episode_format,
-                item.info.season,
-                item.info.episode
-            )
-            if (isUnairedPremiere) {
-                episodeCode
-            } else {
-                "$secondaryHighlightText · $episodeCode"
-            }
-        }
+        is ContinueWatchingItem.NextUp -> context.getString(
+            R.string.season_episode_format,
+            item.info.season,
+            item.info.episode
+        )
+    }
+    val cornerLabel = when {
+        episodeCode == null -> null
+        item is ContinueWatchingItem.NextUp && !isUnairedPremiere -> "$secondaryHighlightText · $episodeCode"
+        else -> episodeCode
     }?.uppercase(locale)
 
     val cornerLabelTrailing = if (isUnairedPremiere) {
@@ -464,6 +483,7 @@ internal fun buildContinueWatchingItem(
     return ModernCarouselItem(
         key = continueWatchingItemKey(item),
         cornerLabel = cornerLabel,
+        cornerLabelShort = episodeCode?.uppercase(locale),
         cornerLabelTrailing = cornerLabelTrailing,
         cornerLabelTone = cornerLabelTone,
         progressFraction = (item as? ContinueWatchingItem.InProgress)?.progress?.progressPercentage,
@@ -816,12 +836,16 @@ internal fun clickedTitleBackdrop(
     itemId: String,
     enrichedPreviews: Map<String, MetaPreview>
 ): String? {
+    val item = clickedCard(rows, itemId) ?: return null
+    return heroBackdropOf(item.heroPreview.withEnrichment(item.metaPreview?.id?.let(enrichedPreviews::get)))
+}
+
+/** The card in [rows] that opens [itemId]; a catalog card wins over a Continue Watching one. */
+internal fun clickedCard(rows: List<HeroCarouselRow>, itemId: String): ModernCarouselItem? {
     fun firstCard(opens: (ModernPayload) -> Boolean) =
         rows.firstNotNullOfOrNull { row -> row.items.list.firstOrNull { opens(it.payload) } }
-    val item = firstCard { (it as? ModernPayload.Catalog)?.itemId == itemId }
+    return firstCard { (it as? ModernPayload.Catalog)?.itemId == itemId }
         ?: firstCard { (it as? ModernPayload.ContinueWatching)?.item?.contentId() == itemId }
-        ?: return null
-    return heroBackdropOf(item.heroPreview.withEnrichment(item.metaPreview?.id?.let(enrichedPreviews::get)))
 }
 
 /**

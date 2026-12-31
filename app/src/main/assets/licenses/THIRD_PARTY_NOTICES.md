@@ -8,9 +8,10 @@ Source code: the source of Nuvio KE is at https://github.com/Arshad-Kamal/Nuvio-
 the app, the `ffmpeg-decoder-downmix` module and the rebuilt FFmpeg audio renderer class. The modified Media3 source
 is in a separate repository, named in its entry below. The mpv player libraries (mpv-android-lib 0.1.12) are built
 from the upstream versions named in their entries, with the build scripts at
-https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12/buildscripts. Each other entry links its upstream source.
+https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12/buildscripts; their FFmpeg is rebuilt with
+`app/libs/mpv-ffmpeg/build.sh`. Each other entry links its upstream source.
 
-Facts verified 2026-11-01 and 2026-11-02 against the shipped files (version strings, configure lines, ELF build IDs,
+Facts verified 2026-11-01 and 2026-11-02 (TorrServer, mpv's FFmpeg, nextlib-mediainfo: 2026-12-23) against the shipped files (version strings, configure lines, ELF build IDs,
 font name tables, headers) and the upstream repositories.
 
 ---
@@ -34,6 +35,13 @@ family renamed `sans-serif`.
 **DM Sans** 4.004, variable
 Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
 SIL Open Font License 1.1 (`OFL-1.1_DMSans.txt`). Unmodified.
+
+**Noto Nastaliq Urdu** 4.000, modified, variable (`res/font/noto_nastaliq_urdu.ttf`, the Urdu text font behind the
+app font)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/nastaliq)
+SIL Open Font License 1.1 (`OFL-1.1_NotoNastaliqUrdu.txt`). Source: release `NotoNastaliqUrdu-v4.000` of
+https://github.com/notofonts/nastaliq (`unhinted/variable-ttf/NotoNastaliqUrdu[wght].ttf`). Modified: units per em
+1000 to 1450 (the `head` table only), so it draws at 69% of its size.
 
 **mpv subtitle fallback font** (`assets/subfont.ttf`), one file merged from the two font sets below. The merged
 font is distributed under the SIL Open Font License 1.1 (`OFL-1.1_Noto.txt`); the Droid parts keep their Apache-2.0
@@ -79,10 +87,10 @@ behaviour adapted from Kodi (GPL-2.0-or-later). Distributed under GPL-3.0-only (
 Modified: AC-3 transcoding, downmix, per-format transcode denial. Source: `ffmpeg-decoder-downmix/` and
 `app/libs/ffmpeg-aar-src/` in the source repository.
 
-**TorrServer** MatriX.141
+**TorrServer** MatriX.152
 Copyright YouROK and the TorrServer contributors
-GPL-3.0 (`GPL-3.0.txt`). Source: https://github.com/YouROK/TorrServer/tree/MatriX.141
-The official release binaries, unmodified apart from UPX compression; shipped as `libtorrserver.so`.
+GPL-3.0 (`GPL-3.0.txt`). Source: https://github.com/YouROK/TorrServer/tree/MatriX.152
+The official release binaries, unmodified (packaging the APK strips them); shipped as `libtorrserver.so`.
 
 **Nuvio Usenet engine** (commit `b10299213fa8d9c04bd54c1c7db3250b98ea6d39`, release `usenet-native-cbd2eff07c6471de`)
 Copyright the NuvioTV Usenet engine contributors (provenance and adapted code: `usenet-engine/NOTICE.md`)
@@ -103,10 +111,10 @@ This build is one `libmediainfo.so` with FFmpeg linked statically, built by this
 `.github/workflows/build-nextlib-mediainfo.yml` with `.github/nextlib/nextlib-mediainfo-static.patch` (build
 changes only).
 It contains:
-- FFmpeg 6.0 (libavformat, libavcodec, libavutil, libswscale, libswresample), Copyright the FFmpeg developers,
-  LGPL-3.0-or-later (`LGPL-3.0_FFmpeg.txt`, read with `GPL-3.0.txt`). Source: https://ffmpeg.org/releases/ffmpeg-6.0.tar.xz
-- Mbed TLS 3.4.1, Copyright The Mbed TLS Contributors, Apache-2.0 (`Apache-2.0.txt`).
-  Source: https://github.com/Mbed-TLS/mbedtls/tree/v3.4.1
+- FFmpeg 6.1.7 (libavformat, libavcodec, libavutil, libswscale, libswresample), Copyright the FFmpeg developers,
+  LGPL-3.0-or-later (`LGPL-3.0_FFmpeg.txt`, read with `GPL-3.0.txt`). Source: https://ffmpeg.org/releases/ffmpeg-6.1.7.tar.xz
+- Mbed TLS 3.6.8, Copyright The Mbed TLS Contributors, Apache-2.0 (`Apache-2.0.txt`).
+  Source: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8
 
 **AndroidX Media3** 1.8.0, modified (lib-common, lib-exoplayer, lib-extractor, lib-datasource,
 lib-datasource-okhttp, lib-exoplayer-hls)
@@ -117,7 +125,7 @@ Modified by the NuvioTV contributors; modified source: https://github.com/halibi
 lib-exoplayer-hls at commit `4bb1cb1f4751fff095c3b8a3993caee5e39bcc55`, lib-exoplayer at commit
 `d8a9c7f58fa321e5f389a877b3bc495ac52f8ade` (a child of `b5a11f5f9c581064ef64c098fc05133e36a331b4`).
 lib-exoplayer also carries audio-sink classes rebuilt by ysosrs123 (a resync fix) with two later Media3 commits
-(`bc0652cb54`, `8ca4ef9db0`); details in `app/libs/README.md` in the source repository. lib-decoder-av1 is
+(`bc0652cb54`, `8ca4ef9db0`), and `DefaultAllocatorNative` with a load-order fix by Nuvio KE; details in `app/libs/README.md` in the source repository. lib-decoder-av1 is
 unmodified Media3 1.8.0 (tag `1.8.0`). Also bundled unmodified from Maven Central: media3-ui 1.8.0 and media3-effect
 1.8.0 (its GLSL shaders in `assets/shaders/`).
 
@@ -130,7 +138,8 @@ Apache-2.0 (`Apache-2.0.txt`). Source: https://chromium.googlesource.com/codecs/
 `is.xyz.mpv` classes). Unmodified binaries (native symbols stripped when the APK is packaged) from Maven Central
 (`io.github.abdallahmehiz:mpv-android-lib:0.1.12`),
 built by the project's CI from https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12 (build scripts:
-`buildscripts/`). Its parts:
+`buildscripts/`), except the seven FFmpeg libraries, which Nuvio KE rebuilt from a newer FFmpeg release with the same
+scripts (`app/libs/mpv-ffmpeg/build.sh` in the source repository). Its parts:
 
 - **mpv-android** (`libplayer.so` and the Java classes), Copyright (c) 2016 Ilya Zhuravlev, Copyright (c) 2016 sfan5.
   MIT (`MIT_mpv-android.txt`). Source: https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12
@@ -138,10 +147,10 @@ built by the project's CI from https://github.com/abdallahmehiz/mpv-android/tree
   Built with the `gpl` feature: GPL-2.0-or-later, used here under GPL-3.0 (`GPL-3.0.txt`); licensing details in
   `mpv-Copyright.txt`. Source: https://github.com/mpv-player/mpv/tree/76a5eba99173
   It contains fzy.lua, Copyright (c) 2020 Seth Warn, MIT (`MIT_fzy-lua.txt`).
-- **FFmpeg** git N-122742-ga7522f3fef (libavcodec 62.23.103, libavformat 62.9.101, libavfilter, libavutil,
+- **FFmpeg** 8.1.4 (libavcodec 62.28.104, libavformat 62.12.104, libavfilter, libavutil,
   libavdevice, libswresample, libswscale), Copyright the FFmpeg developers. Built with `--enable-gpl --enable-version3`:
-  GPL-3.0-or-later (`GPL-3.0.txt`). Source: https://github.com/FFmpeg/FFmpeg/tree/a7522f3fefa7
-  (configure line embedded in each library and in `buildscripts/scripts/ffmpeg.sh`).
+  GPL-3.0-or-later (`GPL-3.0.txt`). Unmodified. Source: https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+  (signature: https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz.asc; configure line embedded in each library).
 - **dav1d** 1.5.3-18-gdaef3962 (static in `libavcodec.so`), Copyright © 2018-2025, VideoLAN and dav1d authors.
   BSD-2-Clause (`BSD-2-Clause_dav1d.txt`). Source: https://code.videolan.org/videolan/dav1d (commit `daef3962`)
 - **Mbed TLS** 3.6.5 (static in `libavformat.so`), Copyright The Mbed TLS Contributors. Apache-2.0

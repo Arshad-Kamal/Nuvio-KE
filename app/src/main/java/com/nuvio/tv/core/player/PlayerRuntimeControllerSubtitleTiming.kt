@@ -19,6 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 internal val subtitleDownloadHttpClient: OkHttpClient by lazy {
@@ -97,6 +98,7 @@ internal fun PlayerRuntimeController.showSubtitleTimingDialog() {
             showSubtitleDelayOverlay = false,
             showMoreDialog = false,
             showSpeedPanel = false,
+            showSleepPanel = false,
             showChaptersPanel = false,
             showAudioOverlay = false,
             showControls = false,
@@ -185,7 +187,7 @@ internal fun PlayerRuntimeController.applySubtitleManualSyncCue(cueStartTimeMs: 
     setSubtitleDelayMs(targetMs = newDelayMs, showOverlay = false)
     _uiState.update {
         it.copy(
-            subtitleManualSyncStatus = context.getString(
+            subtitleManualSyncStatus = textContext.getString(
                 R.string.subtitle_auto_sync_applied,
                 formatManualSyncDelay(newDelayMs)
             ),
@@ -219,7 +221,7 @@ private fun PlayerRuntimeController.maybeLoadSubtitleManualSyncCues(force: Boole
             it.copy(
                 subtitleManualSyncCues = emptyList(),
                 subtitleManualSyncLoading = false,
-                subtitleManualSyncError = context.getString(R.string.subtitle_auto_sync_select_addon_track),
+                subtitleManualSyncError = textContext.getString(R.string.subtitle_auto_sync_select_addon_track),
                 subtitleManualSyncLoadedTrackKey = null
             )
         }
@@ -248,11 +250,7 @@ private fun PlayerRuntimeController.maybeLoadSubtitleManualSyncCues(force: Boole
         }
 
         try {
-            val rawSubtitleBody = downloadSubtitleBody(
-                selectedSubtitle.url,
-                selectedSubtitle.lang,
-                selectedSubtitle.headers
-            )
+            val rawSubtitleBody = subtitleBody(selectedSubtitle)
             // Off the main thread and cancellable, as AutoSync's own parse runs (AutomaticSubtitleSync).
             val parsedCues = withContext(Dispatchers.Default) {
                 val parseContext = currentCoroutineContext()
@@ -268,7 +266,7 @@ private fun PlayerRuntimeController.maybeLoadSubtitleManualSyncCues(force: Boole
                     subtitleManualSyncLoading = false,
                     subtitleManualSyncCues = parsedCues,
                     subtitleManualSyncError = if (parsedCues.isEmpty()) {
-                        context.getString(com.nuvio.tv.R.string.subtitle_timing_file_no_lines)
+                        textContext.getString(com.nuvio.tv.R.string.subtitle_timing_file_no_lines)
                     } else {
                         null
                     },
@@ -285,12 +283,18 @@ private fun PlayerRuntimeController.maybeLoadSubtitleManualSyncCues(force: Boole
                 it.copy(
                     subtitleManualSyncLoading = false,
                     subtitleManualSyncCues = emptyList(),
-                    subtitleManualSyncError = e.message ?: context.getString(com.nuvio.tv.R.string.subtitle_timing_load_lines_failed),
+                    subtitleManualSyncError = e.message ?: textContext.getString(com.nuvio.tv.R.string.subtitle_timing_load_lines_failed),
                     subtitleManualSyncLoadedTrackKey = selectedTrackKey
                 )
             }
         }
     }
+}
+
+/** The text of [subtitle]: a phone's file from this TV (stored as UTF-8), any other downloaded. */
+internal suspend fun PlayerRuntimeController.subtitleBody(subtitle: Subtitle): String {
+    val path = subtitle.localFile ?: return downloadSubtitleBody(subtitle.url, subtitle.lang, subtitle.headers)
+    return withContext(Dispatchers.IO) { File(path).readText() }
 }
 
 /**
@@ -312,6 +316,8 @@ internal suspend fun PlayerRuntimeController.downloadSubtitleBody(
             try {
                 return@withContext executeSubtitleDownload(url, languageHint, headers)
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: SubtitleTooLargeException) {
                 throw e
             } catch (e: Exception) {
                 lastError = e
@@ -482,15 +488,15 @@ private fun PlayerRuntimeController.executeSubtitleDownload(
 
     subtitleDownloadHttpClient.newCall(requestBuilder.build()).execute().use { response ->
         if (!response.isSuccessful) {
-            error(context.getString(com.nuvio.tv.R.string.subtitle_download_failed_http, response.code))
+            error(textContext.getString(com.nuvio.tv.R.string.subtitle_download_failed_http, response.code))
         }
-        val bodyBytes = response.body.bytes()
+        val bodyBytes = cappedSubtitleBytes(response.body)
         if (bodyBytes.isEmpty()) {
-            error(context.getString(com.nuvio.tv.R.string.subtitle_download_empty_content))
+            error(textContext.getString(com.nuvio.tv.R.string.subtitle_download_empty_content))
         }
         val body = SubtitleCharsetDetector.decode(bodyBytes, languageHint = languageHint)
         if (body.isBlank()) {
-            error(context.getString(com.nuvio.tv.R.string.subtitle_download_empty_content))
+            error(textContext.getString(com.nuvio.tv.R.string.subtitle_download_empty_content))
         }
         return body
     }
@@ -499,18 +505,21 @@ private fun PlayerRuntimeController.executeSubtitleDownload(
 /**
  * Manual sync's timeline lines (Spec 133 D5): AutoSync's parser, so ASS/SSA (dialogue only) and
  * TTML files get a timeline too, not just SRT/WebVTT. The body is mojibake-sanitized first:
- * AutoSync's parser does not, and Nuvio's old SRT/VTT parser did per cue.
+ * AutoSync's parser does not, and Nuvio's old SRT/VTT parser did per cue. Right-to-left lines get
+ * the same repair as on screen.
  */
 internal fun manualSyncCuesFrom(
     rawBody: String,
     sourceUrl: String,
     cancellationCheck: (() -> Unit)? = null,
 ): List<SubtitleSyncCue> =
-    AutoSyncSubtitleCueParser.parse(
-        text = SubtitleMojibakeSanitizer.sanitize(rawBody).toString(),
-        sourceUrl = sourceUrl,
-        cancellationCheck = cancellationCheck,
-    ).filter { cue -> cue.text.isNotBlank() }
+    PlayerSubtitleRtlFix.fixSyncCues(
+        AutoSyncSubtitleCueParser.parse(
+            text = SubtitleMojibakeSanitizer.sanitize(rawBody).toString(),
+            sourceUrl = sourceUrl,
+            cancellationCheck = cancellationCheck,
+        ).filter { cue -> cue.text.isNotBlank() }
+    )
 
 private fun Subtitle.manualSyncTrackKey(): String = "$id|$url"
 

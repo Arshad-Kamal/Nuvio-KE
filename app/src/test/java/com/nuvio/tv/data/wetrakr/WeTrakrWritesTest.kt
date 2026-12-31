@@ -13,7 +13,6 @@ import com.nuvio.tv.data.simkl.FakeClock
 import com.nuvio.tv.data.simkl.accountStore
 import com.nuvio.tv.data.simkl.assertFailsSuspend
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -37,7 +36,7 @@ class WeTrakrWritesTest {
     private val refused = mutableListOf<Int>()
     private val pending by lazy { WeTrakrPendingMarks(folder.root.resolve("wetrakr_sync"), Dispatchers.Unconfined) }
     private val writer by lazy { WeTrakrHistoryWriter(session, pending, nowEpochMs = { clock.now }, logRefused = { refused += it }) }
-    private val scrobbler by lazy { WeTrakrScrobbler(session, writer, "1.3.0-ke100", MutableStateFlow(1)) }
+    private val scrobbler by lazy { WeTrakrScrobbler(session, writer, "1.3.0-ke100") }
 
     private val matrix = TrackingMediaReference(TrackingMediaKind.MOVIE, "The Matrix", 1999, TrackingExternalIds(imdb = "tt0133093", tmdb = 603))
     private fun got(season: Int?, number: Int) = TrackingMediaReference(
@@ -116,7 +115,7 @@ class WeTrakrWritesTest {
         signedIn()
         engine.reply(201, "{}")
 
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(got(1, 2), 91.256))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(got(1, 2), 91.256))
 
         val sent = engine.calls.single()
         assertEquals("/scrobble/stop", sent.path)
@@ -134,18 +133,18 @@ class WeTrakrWritesTest {
     fun `a title WeTrakr cannot resolve is not a failure, any other refusal is`() = runTest {
         signedIn()
         engine.reply(404, """{"error":"NOT_FOUND"}""")
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(matrix, 0.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(matrix, 0.0))
 
         engine.reply(400, """{"error":"BAD_REQUEST"}""")
-        assertFailsSuspend<WeTrakrApiException> { scrobbler.scrobble(TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(matrix, 12.0)) }
+        assertFailsSuspend<WeTrakrApiException> { scrobbler.scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(matrix, 12.0)) }
         assertEquals(listOf("/scrobble/start", "/scrobble/pause"), engine.calls.map { it.path })
     }
 
     @Test
     fun `a whole series or an unsendable title is never scrobbled`() = runTest {
         signedIn()
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(TrackingMediaReference(TrackingMediaKind.SHOW, ids = TrackingExternalIds(imdb = "tt0944947")), 1.0))
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(matrix.copy(ids = TrackingExternalIds(kitsu = 1)), 1.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(TrackingMediaReference(TrackingMediaKind.SHOW, ids = TrackingExternalIds(imdb = "tt0944947")), 1.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(matrix.copy(ids = TrackingExternalIds(kitsu = 1)), 1.0))
         assertTrue(engine.calls.isEmpty())
     }
 
@@ -291,18 +290,18 @@ class WeTrakrWritesTest {
         val entry = anime(TrackingExternalIds(mal = 25777, kitsu = 8671), 2, 3, "mal:25777:3")
 
         // A start, a pause or an unfinished stop sends nothing: its resume point stays local.
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(entry, 0.0))
-        scrobbler.scrobble(TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(entry, 40.0))
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(entry, 89.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(entry, 0.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(entry, 40.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(entry, 89.0))
         assertTrue(engine.calls.isEmpty())
 
         // Per-entry video id: that entry and its number, whatever the reference's season says. Counted as a send: a Library
         // write deciding meanwhile decides again (W2a).
         val sends = writer.sendCount()
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(entry, 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(entry, 95.0))
         assertEquals(sends + 1, writer.sendCount())
         // Named only by a Kitsu id: its own episode number.
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(kitsu = 8671), 1, 5), 90.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(kitsu = 8671), 1, 5), 90.0))
 
         assertEquals(
             json("""{"show":{"ids":{"myanimelist":25777},"title":"Attack on Titan","year":2017},"episode":{"number":3},
@@ -322,21 +321,21 @@ class WeTrakrWritesTest {
     fun `an anime episode with a show-wide id keeps the show's numbering, others with no entry are never scrobbled`() = runTest {
         signedIn()
         engine.reply(201, "{}")
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(anime(TrackingExternalIds(tvdb = "267440", mal = 25777), 2, 3), 0.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(anime(TrackingExternalIds(tvdb = "267440", mal = 25777), 2, 3), 0.0))
         assertEquals(json("""{"ids":{"tvdb":267440},"title":"Attack on Titan","year":2017}"""), (json(engine.calls.single().body) as kotlinx.serialization.json.JsonObject)["show"])
 
         // An IMDb parent with a per-entry video id: WeTrakr resolves by the show-wide id first, so the show's numbering
         // goes (Simkl deliberately sends the entry here; the two trackers differ on purpose).
         engine.reply(201, "{}")
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(anime(TrackingExternalIds(imdb = "tt2560140", mal = 25777), 2, 3, "mal:25777:3"), 0.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(anime(TrackingExternalIds(imdb = "tt2560140", mal = 25777), 2, 3, "mal:25777:3"), 0.0))
         val sent = json(engine.calls.last().body) as kotlinx.serialization.json.JsonObject
         assertEquals(json("""{"ids":{"imdb":"tt2560140"},"title":"Attack on Titan","year":2017}"""), sent["show"])
         assertEquals(json("""{"season":2,"number":3}"""), sent["episode"])
 
         // AniList entry, a special with no per-entry video id, episode 0 of an entry: nothing sent, even finished.
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(anilist = 20958), 1, 3), 95.0))
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(mal = 25777), 0, 1), 95.0))
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(mal = 25777), 1, 0, "mal:25777:0"), 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(anilist = 20958), 1, 3), 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(mal = 25777), 0, 1), 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(anime(TrackingExternalIds(mal = 25777), 1, 0, "mal:25777:0"), 95.0))
         assertEquals(2, engine.calls.size)
     }
 
@@ -345,11 +344,11 @@ class WeTrakrWritesTest {
         signedIn()
         val episode = anime(TrackingExternalIds(mal = 25777), 1, 3, "mal:25777:3")
         engine.reply(201, "{}")
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(episode, 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(episode, 95.0))
         assertEquals("/scrobble/stop", engine.calls.single().path)
 
         engine.reply(429, """{"error":"APP_USER_QUOTA_EXCEEDED"}""", mapOf("X-Quota-Reset" to "60"))
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(episode, 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(episode, 95.0))
         assertTrue(pending.get(1).isEmpty())
 
         // Paused now: marks of the title are counted not found, never kept, never sent.
@@ -364,14 +363,14 @@ class WeTrakrWritesTest {
     fun `a watching stop while paused becomes a kept real play, replayed with allow_rewatch true`() = runTest {
         signedIn()
         engine.reply(429, """{"error":"APP_USER_QUOTA_EXCEEDED"}""", mapOf("X-Quota-Reset" to "60"))
-        scrobbler.scrobble(TrackingScrobbleAction.STOP, TrackingScrobbleEvent(matrix, 95.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(matrix, 95.0))
 
         val kept = pending.get(1).single()
         assertTrue(kept.allowRewatch)
         assertEquals(clock.now, kept.watchedAtEpochMs)
 
         // A start or pause while paused is dropped, never kept or thrown.
-        scrobbler.scrobble(TrackingScrobbleAction.START, TrackingScrobbleEvent(got(1, 3), 0.0))
+        scrobbler.scrobble(1, TrackingScrobbleAction.START, TrackingScrobbleEvent(got(1, 3), 0.0))
         assertEquals(1, pending.get(1).size)
 
         clock.now += 61_000L

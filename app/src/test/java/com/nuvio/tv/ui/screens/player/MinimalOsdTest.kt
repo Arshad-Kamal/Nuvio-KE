@@ -4,7 +4,7 @@ import com.nuvio.tv.ui.theme.NuvioMarquee
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Spec 173 S2: Minimal's row entry and its geometry against the approved sandbox (v2/v3, 960 x 540 dp). */
+/** Spec 173 S2: Minimal's geometry against the approved sandbox (v2/v3, 960 x 540 dp). */
 class MinimalOsdTest {
 
     private val osd = NuvioMarquee.tokens.osd
@@ -15,14 +15,6 @@ class MinimalOsdTest {
     private val timesLine = 20
     private val barTop = height - dp(osd.minimalBottomInset) - timesLine - dp(osd.barToTimes) - dp(osd.seekTouchHeight)
     private val rowTop = barTop - dp(osd.minimalRowToBar) - dp(osd.iconButtonSize)
-
-    @Test
-    fun entryIsFirstIconAfterTheDivider() {
-        assertEquals(MinimalEntry.SUBTITLES, minimalRowEntry(hasSubtitles = true, hasAudio = true, hasEpisodes = true))
-        assertEquals(MinimalEntry.AUDIO, minimalRowEntry(hasSubtitles = false, hasAudio = true, hasEpisodes = true))
-        assertEquals(MinimalEntry.EPISODES, minimalRowEntry(hasSubtitles = false, hasAudio = false, hasEpisodes = true))
-        assertEquals(MinimalEntry.SOURCES, minimalRowEntry(hasSubtitles = false, hasAudio = false, hasEpisodes = false))
-    }
 
     @Test
     fun barAndRowSitWhereTheMockupDrawsThem() {

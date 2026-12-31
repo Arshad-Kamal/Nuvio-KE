@@ -6,6 +6,9 @@ import com.nuvio.tv.core.player.PlaybackFailure
 import com.nuvio.tv.core.player.PlayerStartupWatchdogPolicy
 import com.nuvio.tv.core.player.ServerResponseFinding
 import com.nuvio.tv.core.stream.FailureCause
+import com.nuvio.tv.core.util.RealUiStrings
+import com.nuvio.tv.core.util.UiStrings
+import com.nuvio.tv.core.util.contextUiStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,7 +17,7 @@ import org.junit.Test
 /** Spec 75 S4: the approved copy picked per cause, and the Details lines (D4). */
 class PlaybackFailureCopyTest {
 
-    private val strings: FailureStrings = RealFailureStrings
+    private val strings: UiStrings = RealUiStrings
 
     private fun s(id: Int, vararg args: Any) = strings.get(id, *args)
 
@@ -239,7 +242,7 @@ class PlaybackFailureCopyTest {
         io.mockk.every { context.getString(R.string.unit_size_gb) } returns "%1\$s GB"
         io.mockk.every { context.getString(R.string.unit_size_mb) } returns "%1\$s MB"
         io.mockk.every { context.getString(R.string.failure_time_minutes, 40) } returns "40 min"
-        val s = contextFailureStrings(context)
+        val s = contextUiStrings(context)
         assertEquals("%1\$s GB", s.get(R.string.unit_size_gb))
         assertEquals("40 min", s.get(R.string.failure_time_minutes, 40))
         assertEquals("6.1 GB", PlaybackFailureCopy.size(6_550_000_000L, s))

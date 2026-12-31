@@ -8,13 +8,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -371,7 +374,7 @@ private fun UsenetDialog(
     onBack: () -> Unit,
     notice: UsenetNotice?,
     onNoticeShown: (Int) -> Unit,
-    content: @Composable (focus: FocusRequester) -> Unit,
+    content: @Composable ColumnScope.(focus: FocusRequester) -> Unit,
 ) {
     val tokens = NuvioTheme.marquee.collections
     val focus = remember(focusKey) { FocusRequester() }
@@ -417,10 +420,10 @@ private fun relativeTime(context: android.content.Context, at: Long, now: Long):
  * u4/u12: the saved servers (host, port, connections; Main or Backup only) and indexers (host and last check, or the
  * indexer's pause in amber), then the phone QR. OK opens a row's page (u8, u9). The row [focusRef] names (coming back
  * from its page) takes focus, else the first; with nothing saved, Done holds it. Rows are keyed by ref, so a phone save
- * redraws the list without moving focus.
+ * redraws the list without moving focus. The rows scroll; the QR and Done keep their place under them.
  */
 @Composable
-private fun UsenetListPage(
+private fun ColumnScope.UsenetListPage(
     setup: UsenetSetupView.Ready,
     focusRef: String?,
     phoneUrl: String?,
@@ -438,47 +441,49 @@ private fun UsenetListPage(
     // a phone edit moving it) or the first phone save swaps the focused Done for a row.
     LaunchedEffect(focusedRef, empty) { focus.requestFocusAfterFrames() }
     PanelEyebrow(text = stringResource(R.string.usenet_servers_title))
-    UsenetPanelSection(stringResource(R.string.usenet_servers_section))
-    if (setup.servers.isEmpty()) SettingsPanelCaption(stringResource(R.string.usenet_servers_empty))
-    setup.servers.forEach { server ->
-        key(server.ref) {
-            PlayerPanelRow(
-                title = server.name,
-                selected = false,
-                onClick = { onServer(server.ref) },
-                subtitle = stringResource(R.string.usenet_server_line, server.host, server.port, server.connections),
-                titleEnd = stringResource(if (server.backup) R.string.usenet_role_backup else R.string.usenet_role_main),
-                focusRequester = focus.takeIf { server.ref == focusedRef },
-            )
-        }
-    }
-    UsenetPanelSection(stringResource(R.string.usenet_indexers_section))
-    if (setup.indexers.isEmpty()) SettingsPanelCaption(stringResource(R.string.usenet_indexers_empty))
-    setup.indexers.forEach { indexer ->
-        key(indexer.ref) {
-            val paused = indexer.status.pausedUntil > now
-            val line = when {
-                paused -> stringResource(
-                    R.string.usenet_indexer_paused,
-                    DateFormat.getTimeFormat(context).format(Date(indexer.status.pausedUntil)),
+    Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+        UsenetPanelSection(stringResource(R.string.usenet_servers_section))
+        if (setup.servers.isEmpty()) SettingsPanelCaption(stringResource(R.string.usenet_servers_empty))
+        setup.servers.forEach { server ->
+            key(server.ref) {
+                PlayerPanelRow(
+                    title = server.name,
+                    selected = false,
+                    onClick = { onServer(server.ref) },
+                    subtitle = stringResource(R.string.usenet_server_line, server.host, server.port, server.connections),
+                    titleEnd = stringResource(if (server.backup) R.string.usenet_role_backup else R.string.usenet_role_main),
+                    focusRequester = focus.takeIf { server.ref == focusedRef },
                 )
-                indexer.status.checkedAt > 0 -> stringResource(
-                    R.string.usenet_indexer_checked,
-                    indexer.host,
-                    relativeTime(context, indexer.status.checkedAt, now),
-                )
-                else -> indexer.host
             }
-            PlayerPanelRow(
-                title = indexer.name,
-                selected = false,
-                onClick = { onIndexer(indexer.ref) },
-                subtitle = if (paused) null else line,
-                subtitleMark = if (paused) line else null,
-                markColor = { NuvioPrimitives.warning },
-                markLeading = true,
-                focusRequester = focus.takeIf { indexer.ref == focusedRef },
-            )
+        }
+        UsenetPanelSection(stringResource(R.string.usenet_indexers_section))
+        if (setup.indexers.isEmpty()) SettingsPanelCaption(stringResource(R.string.usenet_indexers_empty))
+        setup.indexers.forEach { indexer ->
+            key(indexer.ref) {
+                val paused = indexer.status.pausedUntil > now
+                val line = when {
+                    paused -> stringResource(
+                        R.string.usenet_indexer_paused,
+                        DateFormat.getTimeFormat(context).format(Date(indexer.status.pausedUntil)),
+                    )
+                    indexer.status.checkedAt > 0 -> stringResource(
+                        R.string.usenet_indexer_checked,
+                        indexer.host,
+                        relativeTime(context, indexer.status.checkedAt, now),
+                    )
+                    else -> indexer.host
+                }
+                PlayerPanelRow(
+                    title = indexer.name,
+                    selected = false,
+                    onClick = { onIndexer(indexer.ref) },
+                    subtitle = if (paused) null else line,
+                    subtitleMark = if (paused) line else null,
+                    markColor = { NuvioPrimitives.warning },
+                    markLeading = true,
+                    focusRequester = focus.takeIf { indexer.ref == focusedRef },
+                )
+            }
         }
     }
     if (phoneUrl != null) {

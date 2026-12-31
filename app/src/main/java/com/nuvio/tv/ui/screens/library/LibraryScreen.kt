@@ -77,6 +77,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import com.nuvio.tv.core.util.appDirectionParagraph
 
 /**
  * Library (approved sandbox `u7-library-marquee` v3, Spec 27): the tab row at y 76 under the top
@@ -115,11 +116,11 @@ fun LibraryScreen(
     // The band shows the shelves, or History's rows (stage 7) on the History tab.
     val bandRows = if (isHistory) historyRows else shelfRows
     // Back from Details: the band restores the saved card; nothing else takes focus first.
-    val restoring = remember { mutableStateOf(viewModel.hasSavedFocus) }
+    val restoring = remember { mutableStateOf(viewModel.savedCard != null) }
     val endRestore = {
         if (restoring.value) {
             restoring.value = false
-            viewModel.hasSavedFocus = false
+            viewModel.savedCard = null
             viewModel.savedRowScrollPositions = emptyMap()
         }
     }
@@ -133,7 +134,7 @@ fun LibraryScreen(
         // A Hidden card's OK (stage 8): back in Continue Watching, confirmed by a toast.
         onRestore = { keys ->
             viewModel.restoreNextUp(keys)
-            Toast.makeText(context, context.getString(R.string.library_hidden_restored), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, appDirectionParagraph(context.getString(R.string.library_hidden_restored)), Toast.LENGTH_SHORT).show()
         }
     )
     val showsGrid = uiState.showsGrid
@@ -161,34 +162,28 @@ fun LibraryScreen(
     LaunchedEffect(gridQueryKey, showsGrid) { grid.onQuery(gridQueryKey, showsGrid) }
 
     // Initial focus (CMP-FOCUS-01), once per visit: the selected tab while the first sync runs;
-    // then, back from Details, the saved card (its shelf may have shrunk or gone); else the first
-    // shelf's first card (stage 1), or the tab when the library is empty (stage 9). Over the grid:
-    // the saved grid card, else the pill.
+    // then, back from Details, the card left, where it is now (its shelf may have changed or gone);
+    // else the first shelf's first card (stage 1), or the tab when the library is empty (stage 9).
+    // Over the grid: the grid card left, else the pill.
     var initialFocusDone by remember { mutableStateOf(false) }
     val firstShelfKey = band.rows.firstOrNull()?.row?.key
-    val restoreRow = band.rows.firstOrNull { restoring.value && it.row.key == viewModel.savedFocusRowKey }?.row
-    val restoreGridCell = viewModel.savedFocusItemIndex.takeIf {
-        restoring.value && viewModel.savedFocusRowKey == LIBRARY_GRID_KEY
-    }
-    LaunchedEffect(uiState.isLoading, showsGrid, firstShelfKey, restoreRow) {
+    LaunchedEffect(uiState.isLoading, showsGrid, firstShelfKey) {
         if (initialFocusDone) return@LaunchedEffect
-        val gridSize = grid.grid.items.size
+        val savedCell = grid.savedCell()
+        val savedPlace = band.savedPlace()
         when {
             uiState.isLoading -> {
                 selectedTabRequester.requestFocusAfterFrames()
                 return@LaunchedEffect
             }
-            showsGrid && restoreGridCell != null && gridSize > 0 -> grid.focusCell(restoreGridCell.coerceAtMost(gridSize - 1))
+            showsGrid && savedCell != null -> grid.focusCell(savedCell)
             showsGrid -> {
                 // No card takes focus: a pending restore ends here.
                 endRestore()
                 pillRequester.requestFocusAfterFrames()
             }
-            restoreRow != null -> band.focus.requestPendingFocus(
-                restoreRow.key,
-                viewModel.savedFocusItemIndex.coerceAtMost(restoreRow.items.list.lastIndex)
-            )
-            firstShelfKey != null -> band.focus.requestPendingFocus(firstShelfKey, 0)
+            savedPlace != null -> band.focusCard(savedPlace.first, savedPlace.second)
+            firstShelfKey != null -> band.focusCard(firstShelfKey, 0)
             else -> {
                 endRestore()
                 selectedTabRequester.requestFocusAfterFrames()
@@ -385,6 +380,7 @@ fun LibraryScreen(
         state = posterOptionsState,
         controller = viewModel.posterOptions,
         onNavigateToDetail = { id, type, addonBaseUrl ->
+            if (showsGrid) grid.onLeavingForDetail() else band.onLeavingForDetail()
             onNavigateToDetail(id, type, addonBaseUrl.takeIf { it.isNotBlank() })
         },
         onRemoveFromHistory = if (isHistory) viewModel::removeFromHistory else null
@@ -544,8 +540,8 @@ private fun LibraryTabRow(
             value = pillValue,
             pillRequester = pillRequester,
             onOpen = onOpenPanel,
-            // Nothing to its right.
-            modifier = Modifier.focusProperties { right = FocusRequester.Cancel }
+            // Nothing past its end.
+            modifier = Modifier.focusProperties { end = FocusRequester.Cancel }
         )
     }
 }

@@ -167,6 +167,24 @@ class TitleVerdictTest {
     }
 
     @Test
+    fun `a row with a genre not in English waits for TMDB, which genre packs need (Spec 202 L5-05)`() {
+        states["tt1"] = TagState.Undecided
+        val horror = ContentFilter(
+            listOf(FilterPack("horror", genreNames = setOf("Horror"), keywordNamesById = mapOf(12339 to "slasher")))
+        )
+        val french = row("tt1", "La Nonne", listOf("nun"), genres = listOf("Drame", "Horreur"))
+        assertEquals(TitleVerdict.Undecided, lookup.verdictOf(horror, french))
+        assertEquals(true, lookup.waitsForTags(horror, french, preview = false))
+        // One foreign name among names that read the same in English is enough.
+        val mixed = row("tt1", "La Nonne", listOf("nun"), genres = listOf("Action", "Horreur"))
+        assertEquals(TitleVerdict.Undecided, lookup.verdictOf(horror, mixed))
+        // English rows still decide at once, whatever the case or padding.
+        val english = row("tt1", "Paddington", listOf("bear"), genres = listOf(" family ", "Sci-Fi & Fantasy", ""))
+        assertEquals(TitleVerdict.Clean, lookup.verdictOf(horror, english))
+        assertEquals(TitleVerdict.Hit(listOf("horror")), lookup.verdictOf(horror, english.copy(genres = listOf("HORROR"))))
+    }
+
+    @Test
     fun `a row without AIOMetadata's TMDB id, or read before the tag cache, waits for TMDB`() {
         states["tt1"] = TagState.Undecided
         val otherAddon = row("tt1", "Paddington", listOf("bear")).copy(tmdbId = null)

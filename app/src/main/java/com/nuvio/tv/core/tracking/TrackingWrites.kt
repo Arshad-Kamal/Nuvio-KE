@@ -100,5 +100,6 @@ interface TrackingScrobbler {
     val stopsWhenLeftPaused: Boolean
         get() = false
 
-    suspend fun scrobble(action: TrackingScrobbleAction, event: TrackingScrobbleEvent)
+    /** [profileId]: who played it. A queued play may be sent after another profile became active (Spec 201 L16-09). */
+    suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent)
 }

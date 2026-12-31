@@ -46,6 +46,10 @@ class CalendarRepositoryTest {
     val tempFolder = TemporaryFolder()
 
     private lateinit var server: MockWebServer
+
+    /** The anime feed, answered apart so each test's queue and request count are the TV feed's. */
+    private lateinit var animeServer: MockWebServer
+    private var animeResponse = MockResponse().setBody("""{"calendar":[],"metadata":{}}""")
     private lateinit var httpCache: Cache
     private lateinit var okHttpClient: OkHttpClient
     private lateinit var clock: MutableClock
@@ -57,6 +61,12 @@ class CalendarRepositoryTest {
     @Before
     fun setUp() {
         server = MockWebServer().apply { start() }
+        animeServer = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = animeResponse
+            }
+            start()
+        }
         httpCache = Cache(File(tempFolder.root, "http_cache_validated"), 20L * 1024L * 1024L)
         okHttpClient = OkHttpClient.Builder().cache(httpCache).build()
         clock = MutableClock(t0EpochMs)
@@ -68,7 +78,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = store,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
     }
 
@@ -76,6 +87,7 @@ class CalendarRepositoryTest {
     fun tearDown() {
         httpCache.close()
         server.shutdown()
+        animeServer.shutdown()
     }
 
     @Test
@@ -132,6 +144,95 @@ class CalendarRepositoryTest {
         val cached = repository.refresh(profileId = 1) as CalendarLoadResult.Ready
         assertTrue(cached.fromCache)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a refresh keeps the past week the feed dropped, once and under one parse rule`() = runTest {
+        fun entry(id: Long, date: String) = SimklCalendarEntry(
+            simklId = id, imdbId = "tt$id", tmdbId = null, showTitle = "Show $id", posterPath = null,
+            season = 1, episode = 1, episodeTitle = null, airInstantEpochMs = null, airDateIso = date, hasAirTime = false
+        )
+        // Now is 5 December; the feed starts at the 4th.
+        val fresh = listOf(entry(1, "2026-12-04"), entry(2, "2026-12-09"))
+        val previous = CalendarCacheSnapshot(
+            fetchedAtEpochMs = 1L,
+            horizonEndEpochMs = 1L,
+            entries = listOf(
+                entry(10, "2026-11-26"), // too old
+                entry(11, "2026-11-27"),
+                entry(12, "2026-12-03"),
+                entry(2, "2026-12-03"), // moved: the feed lists it later
+                entry(1, "2026-12-04"),
+                entry(13, "2026-12-06") // cancelled: inside the feed, not in it
+            ),
+            parseVersion = SimklCalendarParser.PARSE_VERSION
+        )
+
+        assertEquals(
+            listOf(11L, 12L),
+            CalendarRepository.keepAiredEntries(previous, fresh, t0EpochMs).map { it.simklId }
+        )
+        assertEquals(
+            emptyList<SimklCalendarEntry>(),
+            CalendarRepository.keepAiredEntries(previous.copy(parseVersion = 0), fresh, t0EpochMs)
+        )
+        assertEquals(emptyList<SimklCalendarEntry>(), CalendarRepository.keepAiredEntries(null, fresh, t0EpochMs))
+
+        // The refresh itself keeps and stores them.
+        store.write(1, previous, store.generation(1))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON))
+        val refreshed = repository.refresh(profileId = 1, force = true) as CalendarLoadResult.Ready
+        assertTrue(refreshed.snapshot.entries.map { it.simklId }.containsAll(listOf(11L, 12L, 2465711L)))
+        assertEquals(refreshed.snapshot, store.read(1))
+    }
+
+    @Test
+    fun `an anime feed failure keeps the previous anime, takes the new TV entries and retries after the backoff`() = runTest {
+        val tvFeed = MockResponse().setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON)
+        server.enqueue(tvFeed)
+        animeResponse = MockResponse().setBody(SimklCalendarParserTest.ANIME_EXCERPT_JSON)
+        val both = repository.refresh(profileId = 1) as CalendarLoadResult.Ready
+        val anime = both.snapshot.entries.filter { it.isAnime }
+        assertEquals(listOf(1224, 5), anime.map { it.episode })
+        assertTrue(both.snapshot.entries.any { !it.isAnime })
+        assertTrue(both.snapshot.isFresh(clock.millis()))
+
+        clock.advanceMillis(CalendarRepository.CACHE_TTL_MS)
+        server.enqueue(tvFeed)
+        animeResponse = MockResponse().setResponseCode(500)
+        val partial = repository.refresh(profileId = 1) as CalendarLoadResult.Ready
+        assertFalse(partial.fromCache)
+        assertEquals(anime, partial.snapshot.entries.filter { it.isAnime })
+        assertEquals(clock.millis(), partial.snapshot.fetchedAtEpochMs)
+        assertFalse(partial.snapshot.isFresh(clock.millis()))
+
+        // In the backoff the partial snapshot serves without a request; after it, both feeds are read again.
+        clock.advanceMillis(CalendarRepository.INITIAL_BACKOFF_MS - 1L)
+        val waiting = repository.getOrRefresh(profileId = 1) as CalendarLoadResult.Ready
+        assertTrue(waiting.fromCache)
+        assertTrue(waiting.stale)
+        assertEquals(2, server.requestCount)
+
+        clock.advanceMillis(1L)
+        server.enqueue(tvFeed)
+        animeResponse = MockResponse().setBody(SimklCalendarParserTest.ANIME_EXCERPT_JSON)
+        val recovered = repository.getOrRefresh(profileId = 1) as CalendarLoadResult.Ready
+        assertFalse(recovered.fromCache)
+        assertEquals(anime, recovered.snapshot.entries.filter { it.isAnime })
+        assertEquals(0, recovered.snapshot.consecutiveFailures)
+        assertTrue(recovered.snapshot.isFresh(clock.millis()))
+    }
+
+    @Test
+    fun `a TV feed failure keeps the cached anime with the rest`() = runTest {
+        server.enqueue(MockResponse().setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON))
+        animeResponse = MockResponse().setBody(SimklCalendarParserTest.ANIME_EXCERPT_JSON)
+        val both = repository.refresh(profileId = 1) as CalendarLoadResult.Ready
+
+        clock.advanceMillis(CalendarRepository.CACHE_TTL_MS)
+        server.enqueue(MockResponse().setResponseCode(500))
+        val failed = repository.refresh(profileId = 1) as CalendarLoadResult.Error
+        assertEquals(both.snapshot.entries, failed.cachedSnapshot!!.entries)
     }
 
     @Test
@@ -456,7 +557,8 @@ class CalendarRepositoryTest {
             okHttpClient = cancelClient,
             cacheStore = cancelStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
 
         var delivered: CalendarLoadResult? = null
@@ -488,7 +590,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = failingStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON))
 
@@ -510,7 +613,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = ioStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         val requestArrived = CountDownLatch(1)
         val releaseResponse = CountDownLatch(1)
@@ -550,7 +654,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = ioStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         val requestArrived = CountDownLatch(1)
         val releaseResponse = CountDownLatch(1)
@@ -602,7 +707,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = ioStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         // A good cache first, so the failure branch has a snapshot it could wrongly hand back.
         server.enqueue(MockResponse().setResponseCode(200).setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON))
@@ -650,7 +756,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = coldStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         assertEquals(initial.snapshot, coldRepo.readCache(profileId = 1))
 
@@ -701,7 +808,8 @@ class CalendarRepositoryTest {
             okHttpClient = okHttpClient,
             cacheStore = ioStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         val requestArrived = CountDownLatch(1)
         val releaseResponse = CountDownLatch(1)
@@ -751,7 +859,8 @@ class CalendarRepositoryTest {
             okHttpClient = OkHttpClient.Builder().build(),
             cacheStore = failingStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody(SimklCalendarParserTest.LIVE_EXCERPT_JSON))
 
@@ -799,7 +908,8 @@ class CalendarRepositoryTest {
             okHttpClient = OkHttpClient.Builder().build(),
             cacheStore = failingStore,
             clock = clock,
-            calendarUrl = server.url("/calendar/v2/tv.json").toString()
+            calendarUrl = server.url("/calendar/v2/tv.json").toString(),
+            animeCalendarUrl = animeServer.url("/calendar/v2/anime.json").toString()
         )
 
         // Simultaneous network failure + disk-write failure records write backoff.

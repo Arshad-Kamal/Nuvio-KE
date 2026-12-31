@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.tvprovider.media.tv.TvContractCompat
+import com.nuvio.tv.LocaleCache
+import com.nuvio.tv.core.artwork.ArtworkPicks
 import com.nuvio.tv.domain.model.ContinueWatchingItem
 import com.nuvio.tv.domain.model.NextUpInfo
 import com.nuvio.tv.domain.model.WatchProgress
@@ -14,6 +16,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -193,6 +196,20 @@ class WatchNextRebuildTest {
         assertNotEquals(watchNextFingerprint(base), watchNextFingerprint(base.copy(lastWatched = 2_000L)))
     }
 
+    @Test
+    fun `fingerprint changes with the app language`() {
+        val base = progress("tt1", position = 10_000L)
+        val saved = LocaleCache.localeTag
+        try {
+            LocaleCache.localeTag = "en"
+            val english = watchNextFingerprint(base)
+            LocaleCache.localeTag = "de"
+            assertNotEquals(english, watchNextFingerprint(base))
+        } finally {
+            LocaleCache.localeTag = saved
+        }
+    }
+
     // --- manager triggers ---
 
     private val context = mockk<Context> {
@@ -204,16 +221,32 @@ class WatchNextRebuildTest {
     private var reads = 0
     private val deletes = mutableListOf<(String) -> Boolean>()
     private val upserted = mutableListOf<String>()
+    private var directSaves = 0
     private val programBuilder = mockk<ProgramBuilder> {
         every { readWatchNextRows() } answers { reads++; providerRows }
         every { removeWatchNextRows(capture(deletes)) } just Runs
-        every { buildWatchNextProgram(any(), any()) } returns mockk()
-        every { upsertWatchNextProgram(any(), capture(upserted)) } just Runs
+        every { buildWatchNextProgram(any(), any(), any()) } returns mockk()
+        every { upsertWatchNextProgram(any(), capture(upserted), restoreRemoved = false) } just Runs
+        every { upsertWatchNextProgram(any(), capture(upserted), restoreRemoved = true) } answers { directSaves++ }
     }
 
     private fun TestScope.manager() = TvRecommendationManager(
-        context, programBuilder, backgroundScope, StandardTestDispatcher(testScheduler)
+        context, programBuilder, backgroundScope, StandardTestDispatcher(testScheduler), picksFor = { flowOf(ArtworkPicks.NotRead) }
     )
+
+    /** Of no known profile, so no picks are asked for; `WatchNextPicksTest` holds those. */
+    private fun TvRecommendationManager.publish(items: List<ContinueWatchingItem>) = publishContinueWatching(items, profileId = null)
+
+    /** A manager whose settled list is [items], with nothing written since. */
+    private fun TestScope.settledOn(vararg items: ContinueWatchingItem): TvRecommendationManager {
+        val manager = manager()
+        manager.publish(items.toList())
+        advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
+        runCurrent()
+        upserted.clear()
+        deletes.clear()
+        return manager
+    }
 
     private fun cw(vararg ids: String) = ids.map { ContinueWatchingItem.InProgress(progress(it)) }
 
@@ -222,15 +255,16 @@ class WatchNextRebuildTest {
         val manager = manager()
         providerRows = rows("wn_old" to 1L)
 
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS - 1)
-        manager.publishContinueWatching(cw("tt2"))
+        manager.publish(cw("tt2"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS - 1)
         runCurrent()
         assertTrue(upserted.isEmpty())
 
         advanceTimeBy(2)
         runCurrent()
+        assertEquals("a rebuild never brings back a removed row", 0, directSaves)
         assertEquals(listOf("wn_tt2"), upserted)
         assertTrue(deletes.single()("wn_old"))
         assertFalse(deletes.single()("wn_tt2"))
@@ -239,12 +273,12 @@ class WatchNextRebuildTest {
     @Test
     fun `once settled, later lists wait for the background`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         upserted.clear()
 
-        manager.publishContinueWatching(cw("tt2"))
+        manager.publish(cw("tt2"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS * 3)
         runCurrent()
         assertTrue(upserted.isEmpty())
@@ -257,18 +291,18 @@ class WatchNextRebuildTest {
     @Test
     fun `a reset clears the settled snapshot and owes a settled rebuild again`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         upserted.clear()
 
-        manager.publishContinueWatching(cw("tt2"))
+        manager.publish(cw("tt2"))
         manager.onContinueWatchingReset()
         manager.onAppBackgrounded() // nothing to rebuild from while the list is replaced
         runCurrent()
         assertTrue(upserted.isEmpty())
 
-        manager.publishContinueWatching(cw("tt3"))
+        manager.publish(cw("tt3"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         assertEquals(listOf("wn_tt3"), upserted)
@@ -277,7 +311,7 @@ class WatchNextRebuildTest {
     @Test
     fun `a reset during the settle wait cancels that rebuild`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS - 1)
         manager.onContinueWatchingReset()
         advanceTimeBy(WATCH_NEXT_SETTLE_MS * 2)
@@ -289,7 +323,7 @@ class WatchNextRebuildTest {
     @Test
     fun `a title the player wrote after the snapshot is left to the player`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         upserted.clear()
@@ -307,7 +341,7 @@ class WatchNextRebuildTest {
         assertTrue(upserted.isEmpty())
 
         // A newer publish without it makes it fair game again.
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         manager.onAppBackgrounded()
         runCurrent()
         assertTrue(deletes.single()("wn_tt5"))
@@ -316,7 +350,7 @@ class WatchNextRebuildTest {
     @Test
     fun `a rebuild writes each entry with its Watch Next type`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(
+        manager.publish(
             listOf(
                 ContinueWatchingItem.InProgress(progress("tt1").copy(lastWatched = 900L)),
                 ContinueWatchingItem.NextUp(nextUp("tt2", sortTimestamp = 800L)),
@@ -343,21 +377,21 @@ class WatchNextRebuildTest {
     @Test
     fun `a list emptied for a refill is never written`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         reads = 0
 
         // A sort change: Home resets, shows an empty list, then refills within the settle time.
         manager.onContinueWatchingReset()
-        manager.publishContinueWatching(emptyList())
+        manager.publish(emptyList())
         manager.onAppBackgrounded()
         runCurrent()
         assertEquals(0, reads)
 
         providerRows = rows("wn_tt1" to watchNextFingerprint(progress("tt1")))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS - 1)
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
 
@@ -371,7 +405,7 @@ class WatchNextRebuildTest {
         val played = progress("tt1", position = 10_000L)
         manager.updateSingleWatchNextProgram(played)
         // Home's copy differs (say, enriched art), so the rebuild rewrites the row.
-        manager.publishContinueWatching(listOf(ContinueWatchingItem.InProgress(played.copy(backdrop = "b"))))
+        manager.publish(listOf(ContinueWatchingItem.InProgress(played.copy(backdrop = "b"))))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
 
@@ -384,7 +418,7 @@ class WatchNextRebuildTest {
     @Test
     fun `a title removed after the snapshot is not written back`() = runTest {
         val manager = manager()
-        manager.publishContinueWatching(cw("tt1", "tt2"))
+        manager.publish(cw("tt1", "tt2"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         upserted.clear()
@@ -399,14 +433,101 @@ class WatchNextRebuildTest {
     }
 
     @Test
+    fun `a late re-prune of a finished episode does not hold back the next one`() = runTest {
+        val manager = manager()
+        manager.updateSingleWatchNextProgram(progress("tt2", season = 1, episode = 1))
+        manager.onProgressRemoved("tt2", season = 1, episode = 1)
+        manager.publish(listOf(ContinueWatchingItem.NextUp(nextUp("tt2"))))
+        advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
+        // The player's save on exit, after Home has published the next episode.
+        manager.onProgressRemoved("tt2", season = 1, episode = 1)
+        upserted.clear()
+
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertEquals(listOf("wn_tt2_s1e2"), upserted)
+    }
+
+    @Test
+    fun `a finished episode the list still holds is not written back`() = runTest {
+        val manager = settledOn(ContinueWatchingItem.InProgress(progress("tt2", season = 1, episode = 1)))
+
+        manager.onProgressRemoved("tt2", season = 1, episode = 1)
+        providerRows = rows("wn_tt2_s1e1" to 1L)
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertTrue(upserted.isEmpty())
+        assertTrue(deletes.last()("wn_tt2_s1e1"))
+    }
+
+    @Test
+    fun `every episode finished since the list was made stays gone`() = runTest {
+        val manager = settledOn(ContinueWatchingItem.NextUp(nextUp("tt2")))
+
+        manager.onProgressRemoved("tt2", season = 1, episode = 2)
+        manager.onProgressRemoved("tt2", season = 1, episode = 3)
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertTrue(upserted.isEmpty())
+    }
+
+    @Test
+    fun `a removed episode in a newer list is written again`() = runTest {
+        val nextEpisode = ContinueWatchingItem.NextUp(nextUp("tt2"))
+        val manager = settledOn(nextEpisode)
+
+        // Marked watched, then unmarked: Home lists it again.
+        manager.onProgressRemoved("tt2", season = 1, episode = 2)
+        manager.publish(listOf(nextEpisode))
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertEquals(listOf("wn_tt2_s1e2"), upserted)
+    }
+
+    @Test
+    fun `finishing the episode a late save wrote frees the title for the next one`() = runTest {
+        val manager = settledOn(ContinueWatchingItem.NextUp(nextUp("tt2")))
+
+        manager.updateSingleWatchNextProgram(progress("tt2", season = 1, episode = 1))
+        manager.onProgressRemoved("tt2", season = 1, episode = 1)
+        upserted.clear()
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertEquals(listOf("wn_tt2_s1e2"), upserted)
+    }
+
+    @Test
+    fun `finishing one episode leaves the row of the one now playing to the player`() = runTest {
+        val manager = settledOn(ContinueWatchingItem.NextUp(nextUp("tt2")))
+
+        manager.updateSingleWatchNextProgram(progress("tt2", season = 1, episode = 3))
+        manager.onProgressRemoved("tt2", season = 1, episode = 2)
+        upserted.clear()
+        deletes.clear()
+        providerRows = rows("wn_tt2_s1e3" to 1L)
+        manager.onAppBackgrounded()
+        runCurrent()
+
+        assertTrue(upserted.isEmpty())
+        assertTrue(deletes.isEmpty())
+    }
+
+    @Test
     fun `background is the last started activity stopping, config changes aside`() = runTest {
         val app = mockk<Application>(relaxed = true) {
             every { packageManager } returns context.packageManager
         }
         val callbacks = slot<Application.ActivityLifecycleCallbacks>()
         every { app.registerActivityLifecycleCallbacks(capture(callbacks)) } just Runs
-        val manager = TvRecommendationManager(app, programBuilder, backgroundScope, StandardTestDispatcher(testScheduler))
-        manager.publishContinueWatching(cw("tt1"))
+        val manager = TvRecommendationManager(
+            app, programBuilder, backgroundScope, StandardTestDispatcher(testScheduler), picksFor = { flowOf(ArtworkPicks.NotRead) }
+        )
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         reads = 0
@@ -445,7 +566,7 @@ class WatchNextRebuildTest {
     fun `an unreadable provider deletes nothing`() = runTest {
         val manager = manager()
         providerRows = null
-        manager.publishContinueWatching(cw("tt1"))
+        manager.publish(cw("tt1"))
         advanceTimeBy(WATCH_NEXT_SETTLE_MS + 1)
         runCurrent()
         manager.onAppBackgrounded()
@@ -454,7 +575,7 @@ class WatchNextRebuildTest {
         assertEquals(2, reads)
 
         verify(exactly = 0) { programBuilder.removeWatchNextRows(any()) }
-        verify(exactly = 0) { programBuilder.upsertWatchNextProgram(any(), any()) }
+        verify(exactly = 0) { programBuilder.upsertWatchNextProgram(any(), any(), any()) }
     }
 
     private fun rows(vararg rows: Pair<String, Long?>) =

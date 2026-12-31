@@ -41,6 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.core.tmdb.TmdbEntityKind
@@ -70,6 +73,13 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.relocation.BringIntoViewModifierNode
 import androidx.compose.ui.relocation.bringIntoView
 import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.core.artwork.ArtworkPanelRequest
+import com.nuvio.tv.domain.artwork.ArtworkType
+import com.nuvio.tv.domain.artwork.artworkTitleKeys
+import com.nuvio.tv.ui.artwork.LocalArtworkPicks
+import com.nuvio.tv.ui.artwork.pickedAddress
+import com.nuvio.tv.ui.screens.detail.artwork.rememberArtworkPanelContent
+import com.nuvio.tv.ui.screens.detail.artwork.rememberDetailArtwork
 import com.nuvio.tv.domain.model.DetailImdbRatingsVisibility
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.LibraryListTab
@@ -106,7 +116,9 @@ private enum class RestoreTarget {
 
 private data class DetailReturnEpisodeFocusRequest(
     val season: Int?,
-    val episode: Int?
+    val episode: Int?,
+    /** Spec 199 S2: an episode switched in the player; applies even on a restored screen (see the request effect). */
+    val overridesRestore: Boolean
 )
 
 private data class PendingSeasonEdgeFocus(
@@ -177,8 +189,12 @@ fun MetaDetailsScreen(
     viewModel: MetaDetailsViewModel = hiltViewModel(),
     returnFocusSeason: Int? = null,
     returnFocusEpisode: Int? = null,
+    returnFocusOverridesRestore: Boolean = false,
     heroRestoreToken: Int = 0,
     heroBackdropUrl: String? = null,
+    /** The sleep timer stopped what played (Spec 222 X3-01): no trailer starts by itself until a key is pressed here. */
+    trailerHeld: Boolean = false,
+    onTrailerReleased: () -> Unit = {},
     onBackPress: () -> Unit,
     onReturnFocusConsumed: () -> Unit = {},
     onNavigateToCastDetail: (personId: Int, personName: String, department: String, sourceTitle: String, sectionLabel: String) -> Unit = { _, _, _, _, _ -> },
@@ -247,6 +263,19 @@ fun MetaDetailsScreen(
         rateViewModel.messageShown(shown)
     }
 
+    // Spec 211: before the title is loaded its picks are known by the route's id alone.
+    val routeKeys = remember(viewModel) { artworkTitleKeys(viewModel.itemType, viewModel.itemId) }
+    val pickedOnEntry = loadingPick(
+        heroBackdropUrl, LocalArtworkPicks.current.pickedAddress(routeKeys, ArtworkType.BACKDROP), uiState.filterMayHide
+    )
+    // Asked for by the hold-OK menu's "Change artwork"; the loaded page opens the panel once.
+    var opensArtworkPanel by rememberSaveable {
+        mutableStateOf(ArtworkPanelRequest.consumeForTitle(viewModel.itemId, viewModel.itemType))
+    }
+
+    // Marks the card whose hold-OK menu is open as where focus returns to; run only if the menu opens a page.
+    var markMenuCard by remember { mutableStateOf<() -> Unit>({}) }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -266,6 +295,7 @@ fun MetaDetailsScreen(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { keyEvent ->
+                if (trailerHeld && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) onTrailerReleased()
                 if (currentIsTrailerPlaying) {
                     if (currentShowTrailerControls) {
                         if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
@@ -345,7 +375,8 @@ fun MetaDetailsScreen(
             // Loading: the handed-over Home backdrop under a first-frame skeleton (DetailStates.kt).
             uiState.isLoading -> DetailLoadingState(
                 backdropUrl = heroBackdropUrl,
-                ratingsLine = uiState.mdbListRatings.reserved
+                ratingsLine = uiState.mdbListRatings.reserved,
+                pickedBackdrop = pickedOnEntry
             )
             uiState.error != null -> DetailErrorState(
                 message = uiState.error.orEmpty(),
@@ -354,7 +385,8 @@ fun MetaDetailsScreen(
             uiState.meta != null -> DetailContentEnter(
                 animate = !contentLoadedOnEntry,
                 backdropUrl = heroBackdropUrl,
-                ratingsLine = uiState.mdbListRatings.reserved
+                ratingsLine = uiState.mdbListRatings.reserved,
+                pickedBackdrop = pickedOnEntry
             ) {
                 val meta = uiState.meta!!
                 val context = LocalContext.current
@@ -369,9 +401,15 @@ fun MetaDetailsScreen(
                 MetaDetailsContent(
                     heroBackdropUrl = heroBackdropUrl,
                     meta = meta,
+                    routeType = viewModel.itemType,
+                    routeId = viewModel.itemId,
+                    onArtworkPanel = { open -> viewModel.onEvent(MetaDetailsEvent.OnArtworkPanel(open)) },
+                    opensArtworkPanel = opensArtworkPanel,
+                    onArtworkPanelRequestTaken = { opensArtworkPanel = false },
                     detailReturnEpisodeFocusRequest = DetailReturnEpisodeFocusRequest(
                         season = returnFocusSeason,
-                        episode = returnFocusEpisode
+                        episode = returnFocusEpisode,
+                        overridesRestore = returnFocusOverridesRestore
                     ),
                     onDetailReturnEpisodeFocusConsumed = onReturnFocusConsumed,
                     lastFocusedEpisodeIdBySeason = viewModel.lastFocusedEpisodeIdBySeason,
@@ -525,7 +563,7 @@ fun MetaDetailsScreen(
                         )
                     },
                     showManualPlayOption = effectiveAutoplayEnabled,
-                    onPlayButtonFocused = { viewModel.onEvent(MetaDetailsEvent.OnPlayButtonFocused) },
+                    onPlayButtonFocused = { if (!trailerHeld) viewModel.onEvent(MetaDetailsEvent.OnPlayButtonFocused) },
                     onToggleLibrary = { viewModel.onEvent(MetaDetailsEvent.OnToggleLibrary) },
                     onLibraryLongPress = { viewModel.onEvent(MetaDetailsEvent.OnLibraryLongPress) },
                     onToggleMovieWatched = { viewModel.onEvent(MetaDetailsEvent.OnToggleMovieWatched) },
@@ -627,7 +665,10 @@ fun MetaDetailsScreen(
                     onNavigateToDiscoverGenre = onNavigateToDiscoverGenre,
                     onNavigateToTmdbEntityBrowse = onNavigateToTmdbEntityBrowse,
                     onNavigateToDetail = onNavigateToDetail,
-                    onPosterLongPress = { item -> viewModel.posterOptions.show(item, null) },
+                    onPosterLongPress = { item, markReturn ->
+                        markMenuCard = markReturn
+                        viewModel.posterOptions.show(item, null)
+                    },
                     linksLimited = uiState.ratingLimit != null,
                     onLimitedLinkClick = { viewModel.onEvent(MetaDetailsEvent.OnRatingLimitedLink) }
                 )
@@ -742,6 +783,7 @@ fun MetaDetailsScreen(
         state = posterOptionsState,
         controller = viewModel.posterOptions,
         onNavigateToDetail = { id, type, addonBaseUrl ->
+            markMenuCard()
             onNavigateToDetail(id, type, addonBaseUrl.takeIf { it.isNotBlank() })
         }
     )
@@ -753,6 +795,12 @@ fun MetaDetailsScreen(
 private fun MetaDetailsContent(
     heroBackdropUrl: String? = null,
     meta: Meta,
+    routeType: String,
+    routeId: String,
+    onArtworkPanel: (open: Boolean) -> Unit,
+    /** The page was opened for its artwork panel. */
+    opensArtworkPanel: Boolean,
+    onArtworkPanelRequestTaken: () -> Unit,
     detailReturnEpisodeFocusRequest: DetailReturnEpisodeFocusRequest? = null,
     onDetailReturnEpisodeFocusConsumed: () -> Unit,
     lastFocusedEpisodeIdBySeason: MutableMap<Int, String>,
@@ -836,7 +884,7 @@ private fun MetaDetailsContent(
     onNavigateToDiscoverGenre: (type: String, genre: String) -> Unit = { _, _ -> },
     onNavigateToTmdbEntityBrowse: (entityKind: String, entityId: Int, entityName: String, sourceType: String, sourceTitle: String, sectionLabel: String) -> Unit = { _, _, _, _, _, _ -> },
     onNavigateToDetail: (itemId: String, itemType: String, addonBaseUrl: String?) -> Unit = { _, _, _ -> },
-    onPosterLongPress: (MetaPreview) -> Unit = {},
+    onPosterLongPress: (item: MetaPreview, markReturn: () -> Unit) -> Unit = { _, _ -> },
     // Spec 64 D12: under a rating limit OK on a cast member, studio or About person chip calls
     // [onLimitedLinkClick] (a toast) instead: no page to open, so no focus restore is marked.
     linksLimited: Boolean = false,
@@ -1002,7 +1050,8 @@ private fun MetaDetailsContent(
     // re-mark a hero restore on every re-entry (it would override a section restore).
     var handledHeroRestoreToken by rememberSaveable { mutableIntStateOf(0) }
     var consumeReturnEpisodeFocusOnClear by rememberSaveable(meta.id) { mutableStateOf(false) }
-    var initialHeroFocusRequested by rememberSaveable(meta.id) { mutableStateOf(false) }
+    // Play's first focus stands back for a panel that opens with the page.
+    var initialHeroFocusRequested by rememberSaveable(meta.id) { mutableStateOf(opensArtworkPanel) }
     var showHeroPlayOptionsDialog by rememberSaveable(meta.id) { mutableStateOf(false) }
     var showAbout by rememberSaveable(meta.id) { mutableStateOf(false) }
     var initialDetailReturnFocusHandled by rememberSaveable(
@@ -1096,14 +1145,19 @@ private fun MetaDetailsContent(
     LaunchedEffect(
         meta.id,
         detailReturnEpisodeFocusRequest?.season,
-        detailReturnEpisodeFocusRequest?.episode
+        detailReturnEpisodeFocusRequest?.episode,
+        detailReturnEpisodeFocusRequest?.overridesRestore
     ) {
-        if (initialDetailReturnFocusHandled) return@LaunchedEffect
+        val request = detailReturnEpisodeFocusRequest
+        // Spec 199 S2 (12/F38): the handled flag is rememberSaveable, which Compose restores without checking its
+        // inputs, so a screen shown before comes back handled and its saved click restore wins. A request marked
+        // overridesRestore (an episode switched in the player) gets past it; markRestore below then replaces the
+        // click restore fired just above (fireDeferredRestore) in the same frame.
+        if (initialDetailReturnFocusHandled && request?.overridesRestore != true) return@LaunchedEffect
         if (!isSeries) {
             initialDetailReturnFocusHandled = true
             return@LaunchedEffect
         }
-        val request = detailReturnEpisodeFocusRequest
         if (request?.season == null || request.episode == null) {
             initialDetailReturnFocusHandled = true
             return@LaunchedEffect
@@ -1152,9 +1206,10 @@ private fun MetaDetailsContent(
         null -> null
     }
     var seasonOptionsDialogSeason by remember { mutableStateOf<Int?>(null) }
-    // Tracks whether the initial auto-scroll to the "next to play" episode has fired.
-    // Once it fires, no more auto-scrolls happen for the lifetime of this detail screen.
-    var initialEpisodeScrollDone by remember(meta.id) { mutableStateOf(false) }
+    // The "next to play" episode the row last scrolled to: one scroll per target, until a card of the season is
+    // focused. The target can change after the first scroll: back from the player, the page shows before the last
+    // episode's progress lands (Spec 207 F39).
+    var scrolledToEpisodeId by remember(meta.id) { mutableStateOf<String?>(null) }
     val episodeFocusRequestersBySeason = remember(meta.id) { mutableMapOf<Int, MutableMap<String, FocusRequester>>() }
     val seasonEpisodeFocusRequesters = remember(selectedSeason, episodesForSeason) {
         val byEpisodeId = episodeFocusRequestersBySeason.getOrPut(selectedSeason) { mutableMapOf() }
@@ -1173,21 +1228,20 @@ private fun MetaDetailsContent(
     val hasFocusedEpisodeInSeason by remember(lastFocusedEpisodeIdBySeason, selectedSeason) {
         derivedStateOf { lastFocusedEpisodeIdBySeason[selectedSeason] != null }
     }
+    // The episode Play offers, else the title's default one: where the episodes row scrolls and Down lands.
+    val nextEpisodeId = remember(episodesForSeason, nextToWatch, defaultSeriesVideo) {
+        nextToWatch?.nextVideoId
+            ?: nextToWatch?.let { ntw -> episodesForSeason.firstOrNull { it.season == ntw.nextSeason && it.episode == ntw.nextEpisode }?.id }
+            ?: defaultSeriesVideo?.id?.takeIf { defaultId -> episodesForSeason.any { it.id == defaultId } }
+    }
     // Where Down from the season chips and Up from the section tabs land in the episodes band:
     // the season's last focused card, else the next-to-watch / default episode, else the first.
     val episodeFocusTarget: () -> FocusRequester? = remember(
-        selectedSeason, episodesForSeason, seasonEpisodeFocusRequesters, lastFocusedEpisodeIdBySeason, nextToWatch, defaultSeriesVideo
+        selectedSeason, episodesForSeason, seasonEpisodeFocusRequesters, lastFocusedEpisodeIdBySeason, nextEpisodeId
     ) {
         {
-            val nextEpisodeId = if (pendingRestoreType == RestoreTarget.EPISODE) {
-                null
-            } else {
-                nextToWatch?.nextVideoId
-                    ?: nextToWatch?.let { ntw -> episodesForSeason.firstOrNull { it.season == ntw.nextSeason && it.episode == ntw.nextEpisode }?.id }
-                    ?: defaultSeriesVideo?.id?.takeIf { defaultId -> episodesForSeason.any { it.id == defaultId } }
-            }
             val preferredEpisodeId = lastFocusedEpisodeIdBySeason[selectedSeason]
-                ?: nextEpisodeId?.takeIf { episodesForSeason.any { ep -> ep.id == it } }
+                ?: nextEpisodeId?.takeIf { pendingRestoreType != RestoreTarget.EPISODE && episodesForSeason.any { ep -> ep.id == it } }
             (preferredEpisodeId?.let { seasonEpisodeFocusRequesters[it] })
                 ?: episodesForSeason.firstOrNull()?.id?.let { seasonEpisodeFocusRequesters[it] }
         }
@@ -1283,7 +1337,27 @@ private fun MetaDetailsContent(
     // The Home hero's backdrop, when one was handed over, stays for the whole visit (no swap to a
     // differently cropped copy); the ambient accent follows the backdrop shown.
     val backdropUrl = heroBackdropUrl?.takeIf { it.isNotBlank() } ?: meta.backdropUrl ?: meta.poster
-    val accent = rememberAmbientAccentProvider(backdropUrl)
+    // Spec 211: what the viewer picked, or tries out in the artwork panel, is drawn over that; `meta` stays as it came.
+    val artworkContent = rememberArtworkPanelContent(meta, routeType, routeId, backdropUrl)
+    val artwork = rememberDetailArtwork(artworkContent, onArtworkPanel)
+    val pickedBackdrop = artwork.address(ArtworkType.BACKDROP)
+    val pickedLogo = artwork.address(ArtworkType.LOGO)
+    LaunchedEffect(Unit) {
+        if (!opensArtworkPanel) return@LaunchedEffect
+        onArtworkPanelRequestTaken()
+        // A limit switched on since the press leaves no panel: the page starts on Play, as always.
+        val open = artwork.open
+        if (open != null) open() else initialHeroFocusRequested = false
+    }
+    val artworkButtonFocus = remember { FocusRequester() }
+    var artworkWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(artwork.isOpen) {
+        if (!artwork.isOpen && artworkWasOpen && !artworkButtonFocus.requestFocusAfterFrames()) {
+            heroPlayFocusRequester.requestFocusAfterFrames()
+        }
+        artworkWasOpen = artwork.isOpen
+    }
+    val accent = rememberAmbientAccentProvider(backdropUrl, pickedBackdrop)
     val seasonCount = remember(seasons) { seasons.count { it > 0 } }
     val pageEyebrow = titleTypeEyebrow(meta.apiType, isSeries, seasonCount, meta.status)
     // The sheet's extras load once per title, when it first opens (or reopens after a pushed screen).
@@ -1304,7 +1378,9 @@ private fun MetaDetailsContent(
             onTrailerControlKey = onTrailerControlKey,
             onTrailerProgressChanged = onTrailerProgressChanged,
             onTrailerEnded = onTrailerEnded,
-            scrolled = scrolledFraction
+            scrolled = scrolledFraction,
+            pickedBackdrop = pickedBackdrop,
+            passing = artwork.preview?.type == ArtworkType.BACKDROP
         )
 
         // Single scrollable column with hero + content, plus the scrolled-state overlays. They
@@ -1318,6 +1394,8 @@ private fun MetaDetailsContent(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = contentAlpha.value }
+                // The artwork panel lets the backdrop through; the page's own lines under it would show too.
+                .then(if (artwork.isOpen) Modifier.clipBelow(NuvioTheme.marquee.artwork.shelfTop) else Modifier)
                 .recompositionHighlighter(),
             state = listState,
             // Lets the band reach its anchor even with nothing below it.
@@ -1384,7 +1462,10 @@ private fun MetaDetailsContent(
                             initialHeroFocusRequested = true
                             clearPendingRestore()
                         },
-                        onShowAbout = { showAbout = true }
+                        onShowAbout = { showAbout = true },
+                        pickedLogo = pickedLogo,
+                        onChangeArtwork = artwork.open,
+                        artworkFocusRequester = artworkButtonFocus
                     )
                 }
             }
@@ -1435,6 +1516,11 @@ private fun MetaDetailsContent(
                             .padding(bottom = detailTokens.bandAfterGap)
                     ) {
                         val activeSeasonEdgeFocus = pendingSeasonEdgeFocus?.takeIf { it.season == selectedSeason }
+                        // Null while the row has a card to keep or a focus move under way, and until next-to-watch resolves.
+                        val nextEpisodeScrollId = nextEpisodeId?.takeIf {
+                            nextToWatch != null && !hasFocusedEpisodeInSeason &&
+                                pendingRestoreType != RestoreTarget.EPISODE && pendingSeasonEdgeFocus == null
+                        }
                         EpisodesRow(
                             episodes = episodesForSeason,
                             accent = accent,
@@ -1470,25 +1556,8 @@ private fun MetaDetailsContent(
                                 onEpisodeFocusedForPrefetch(focusedEpisode)
                                 bandFocus.value = DetailBandFocus.Episode(focusedEpisode)
                             },
-                            scrollToEpisodeId = if (hasFocusedEpisodeInSeason) {
-                                null
-                            } else if (!initialEpisodeScrollDone && pendingRestoreType != RestoreTarget.EPISODE && pendingSeasonEdgeFocus == null) {
-                                val ntwId = nextToWatch?.nextVideoId
-                                    ?: nextToWatch?.let { ntw -> episodesForSeason.firstOrNull { it.season == ntw.nextSeason && it.episode == ntw.nextEpisode }?.id }
-                                if (ntwId != null) {
-                                    ntwId
-                                } else if (nextToWatch != null) {
-                                    // nextToWatch resolved but target is in a different season — mark done and fall through.
-                                    initialEpisodeScrollDone = true
-                                    defaultSeriesVideo?.id?.takeIf { defaultId -> episodesForSeason.any { it.id == defaultId } }
-                                } else {
-                                    // nextToWatch not yet calculated — emit null so LaunchedEffect waits.
-                                    null
-                                }
-                            } else null,
-                            onScrollToEpisodeHandled = {
-                                initialEpisodeScrollDone = true
-                            },
+                            scrollToEpisodeId = nextEpisodeScrollId?.takeIf { it != scrolledToEpisodeId },
+                            onScrollToEpisodeHandled = { scrolledToEpisodeId = nextEpisodeScrollId },
                             seasonEdgeFocusTarget = activeSeasonEdgeFocus?.target,
                             seasonEdgeFocusToken = activeSeasonEdgeFocus?.token ?: 0,
                             onSeasonEdgeFocusHandled = {
@@ -1587,11 +1656,19 @@ private fun MetaDetailsContent(
                                             imageUrl = item.backdropUrl,
                                             isWatched = relatedWatchedStatus["${item.id}|${item.apiType}"] == true,
                                             value = item,
-                                            filterHits = item.filterHits
+                                            filterHits = item.filterHits,
+                                            titleKeys = artworkTitleKeys(item.apiType, item.id, item.imdbId, item.tmdbId)
                                         )
                                     }
                                 }
                                 val restoreType = if (isRelated) RestoreTarget.MORE_LIKE_THIS else RestoreTarget.COLLECTION
+                                val markCard = { item: MetaPreview ->
+                                    if (isRelated) {
+                                        markRestore(RestoreTarget.MORE_LIKE_THIS, moreLikeItemId = item.id)
+                                    } else {
+                                        markRestore(RestoreTarget.COLLECTION, collectionItemId = item.id)
+                                    }
+                                }
                                 DetailCardRow(
                                     items = cards,
                                     accent = accent,
@@ -1605,14 +1682,10 @@ private fun MetaDetailsContent(
                                     onRestoreFocusHandled = { clearPendingRestore() },
                                     onFocused = { item -> bandFocus.value = DetailBandFocus.Related(item, eyebrow) },
                                     onClick = { item ->
-                                        if (isRelated) {
-                                            markRestore(RestoreTarget.MORE_LIKE_THIS, moreLikeItemId = item.id)
-                                        } else {
-                                            markRestore(RestoreTarget.COLLECTION, collectionItemId = item.id)
-                                        }
+                                        markCard(item)
                                         onNavigateToDetail(item.id, item.apiType, null)
                                     },
-                                    onLongPress = onPosterLongPress
+                                    onLongPress = { item -> onPosterLongPress(item) { markCard(item) } }
                                 )
                             }
 
@@ -1703,7 +1776,9 @@ private fun MetaDetailsContent(
             )
         }
 
-        DetailTrailerOverlay(meta = meta, visible = isTrailerPlaying, hideTitle = hideLogoDuringTrailer)
+        DetailTrailerOverlay(meta = meta, visible = isTrailerPlaying, hideTitle = hideLogoDuringTrailer, pickedLogo = pickedLogo)
+
+        artwork.Panel(accent)
 
         seasonOptionsDialogSeason?.let { season ->
             val hasPreviousSeasons = remember(season, seasons) {
@@ -1901,6 +1976,10 @@ private fun LibraryListPickerDialog(
     }
 }
 
+/** Draws nothing lower than [height] from the top. */
+private fun Modifier.clipBelow(height: Dp): Modifier =
+    drawWithContent { clipRect(bottom = height.toPx()) { this@drawWithContent.drawContent() } }
+
 /**
  * The hero and both bands (episodes, sections) own their scroll position (explicit scrolls on
  * focus), so focus inside them does not scroll the page to the focused child: the request stops
@@ -1955,4 +2034,5 @@ private fun scoutRateMessageText(message: ScoutRateMessage): String {
 
 /** A 0-10 rating as the Rate message writes it: "7", or "7.5" when it has a decimal. */
 internal fun scoutRatingText(value: Double): String =
-    if (value == value.roundToInt().toDouble()) value.roundToInt().toString() else String.format(Locale.ROOT, "%.1f", value)
+    if (value == value.roundToInt().toDouble()) String.format(Locale.getDefault(), "%d", value.roundToInt())
+    else String.format(Locale.getDefault(), "%.1f", value)

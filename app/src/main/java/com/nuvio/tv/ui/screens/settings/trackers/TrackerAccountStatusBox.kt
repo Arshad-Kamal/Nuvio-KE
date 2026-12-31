@@ -126,12 +126,16 @@ internal fun TrackerAccountStatusBox(name: String, status: TrackingAccountStatus
 @Composable
 private fun SecondAllowanceRow(second: TrackingSecondAllowance, spent: Boolean, afterBar: Boolean) {
     val remaining = if (spent) 0 else second.remaining
+    // The whole "%1$s of %2$s" sentence with a mark in the count's slot, split there so a translation places the count.
+    val sentence = second.limit?.let { stringResource(R.string.trackers_quota_of, COUNT_MARK, "%,d".format(it)) }
     val count = remaining?.let { left ->
         buildAnnotatedString {
+            val parts = sentence?.split(COUNT_MARK, limit = 2).orEmpty()
+            append(parts.getOrElse(0) { "" })
             withStyle(SpanStyle(color = if (left == 0) NuvioPrimitives.warning else NuvioPrimitives.white)) {
                 append("%,d".format(left))
             }
-            second.limit?.let { append(" " + stringResource(R.string.trackers_quota_of_limit, "%,d".format(it))) }
+            append(parts.getOrElse(1) { "" })
         }
     }
     // The bar keeps 6 dp below it; the mockup's 8 dp gap collapses into it.
@@ -178,3 +182,6 @@ internal fun timeLeftLabel(ms: Long): String {
     }
     return stringResource(res, left.count)
 }
+
+/** Stands in for the styled count inside the formatted quota sentence (a private-use character no translation holds). */
+private const val COUNT_MARK = "\uE000"

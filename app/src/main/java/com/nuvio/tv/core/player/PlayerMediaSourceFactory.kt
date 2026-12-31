@@ -202,6 +202,14 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         ).prestartChunk0(uri)
     }
 
+    /** Spec 204 L3-02: the prewarmed windows first, then [http]. Never for a manifest or the Usenet engine. */
+    internal fun singleConnectionUpstream(
+        http: DataSource.Factory,
+        url: String,
+        manifest: Boolean
+    ): DataSource.Factory =
+        if (manifest || isEngineStream(url)) http else PrewarmedWindowDataSource.Factory(http)
+
     fun createMediaSource(
         context: Context,
         url: String,
@@ -286,7 +294,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 allowContinuationReopen = !mp4SessionMode
             )
         } else {
-            httpDataSourceFactory
+            singleConnectionUpstream(httpDataSourceFactory, url, manifest = isHls || isDash)
         }
 
         // Media-reload sidecar subtitles share this factory: foreign-site ones open without the

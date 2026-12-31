@@ -44,8 +44,10 @@ class LicencesTest {
     fun `each row reads version and licence as the mockup draws them`() {
         assertEquals("4.001 · SIL Open Font License 1.1", entry("Inter").line())
         assertEquals("4.004 · SIL Open Font License 1.1", entry("DM Sans").line())
+        assertEquals("4.000, modified · SIL Open Font License 1.1", entry("Noto Nastaliq Urdu").line())
+        assertEquals(listOf("OFL-1.1_NotoNastaliqUrdu.txt"), entry("Noto Nastaliq Urdu").files)
         assertEquals("7.0.2 · LGPL-2.1-or-later", entry("FFmpeg").line())
-        assertEquals("MatriX.141 · GPL-3.0", entry("TorrServer").line())
+        assertEquals("MatriX.152 · GPL-3.0", entry("TorrServer").line())
         assertEquals("b102992 · GPL-3.0", entry("Nuvio Usenet engine").line())
         assertEquals("1.8.0, modified · Apache-2.0", entry("AndroidX Media3").line())
         assertEquals("0.1.12 · GPL-3.0", entry("mpv-android-lib").line())

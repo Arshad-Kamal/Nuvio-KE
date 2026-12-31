@@ -15,6 +15,8 @@ import okhttp3.Response
 import java.io.IOException
 import java.io.InputStream
 import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -22,7 +24,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Fetches, parses, and caches Simkl's TV calendar (`https://data.simkl.in/calendar/v2/tv.json`)
+ * Fetches, parses, and caches Simkl's TV and anime calendars (`https://data.simkl.in/calendar/v2/`)
  * per profile via [CalendarCacheStore] (Spec 175 D13).
  *
  * Refresh policy:
@@ -36,6 +38,10 @@ import kotlin.coroutines.resumeWithException
  *   increment `consecutiveFailures`, and schedule `nextRetryAtEpochMs` with doubling backoff
  *   (`30m -> 1h -> 2h -> 4h -> 6h` cap). Backoff deadlines further than [MAX_BACKOFF_MS] in the
  *   future (e.g. clock jump or corrupt marker) are ignored.
+ * - Anime feed: when only it fails, the refresh still succeeds with the new TV entries and the
+ *   previous anime ones, and the same backoff schedules the retry. A TV failure keeps the whole cache.
+ * - Past week: the feed starts at yesterday, so a refresh keeps the entries of the last
+ *   [KEEP_AIRED_DAYS] days from the snapshot it replaces ([keepAiredEntries]).
  * - `force = true` bypasses both TTL and backoff (used by the Calendar screen's Retry action).
  */
 @Singleton
@@ -43,7 +49,8 @@ class CalendarRepository internal constructor(
     private val okHttpClient: OkHttpClient,
     private val cacheStore: CalendarCacheStore,
     private val clock: Clock = Clock.systemUTC(),
-    private val calendarUrl: String = SIMKL_TV_CALENDAR_URL
+    private val calendarUrl: String = SIMKL_TV_CALENDAR_URL,
+    private val animeCalendarUrl: String = SIMKL_ANIME_CALENDAR_URL
 ) {
 
     @Inject
@@ -54,7 +61,8 @@ class CalendarRepository internal constructor(
         okHttpClient = okHttpClient,
         cacheStore = cacheStore,
         clock = Clock.systemUTC(),
-        calendarUrl = SIMKL_TV_CALENDAR_URL
+        calendarUrl = SIMKL_TV_CALENDAR_URL,
+        animeCalendarUrl = SIMKL_ANIME_CALENDAR_URL
     )
 
     private data class WriteBackoff(
@@ -84,9 +92,9 @@ class CalendarRepository internal constructor(
         refresh(profileId = profileId, force = false)
 
     /**
-     * Loads or refreshes the Simkl TV calendar for [profileId].
+     * Loads or refreshes the Simkl calendar for [profileId].
      *
-     * When [force] is `false`, a fresh cache (< 6 h) returns [CalendarLoadResult.Ready] with
+     * When [force] is `false`, a fresh cache ([CalendarCacheSnapshot.isFresh]) returns [CalendarLoadResult.Ready] with
      * `fromCache = true, stale = false`, and an active backoff window returns either a stale
      * cached snapshot (`Ready(fromCache = true, stale = true)`) or a no-cache
      * [CalendarLoadResult.Error] without touching the network.
@@ -110,10 +118,7 @@ class CalendarRepository internal constructor(
             val goodCache = cached?.takeIf { it.fetchedAtEpochMs > 0L }
 
             if (!force) {
-                if (goodCache != null &&
-                    goodCache.parseVersion == SimklCalendarParser.PARSE_VERSION &&
-                    (now - goodCache.fetchedAtEpochMs) in 0L until CACHE_TTL_MS
-                ) {
+                if (goodCache != null && goodCache.isFresh(now)) {
                     return@withLock CalendarLoadResult.Ready(
                         snapshot = goodCache,
                         fromCache = true,
@@ -146,8 +151,8 @@ class CalendarRepository internal constructor(
                 }
             }
 
-            val entries = try {
-                fetchAndParse(now)
+            val tvEntries = try {
+                fetchAndParse(calendarUrl, SimklCalendarFeed.TV, now)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -193,12 +198,23 @@ class CalendarRepository internal constructor(
                 }
             }
 
+            val animeEntries = try {
+                fetchAndParse(animeCalendarUrl, SimklCalendarFeed.ANIME, now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Anime calendar refresh failed for profile $profileId: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            val entries = tvEntries + (animeEntries ?: currentRuleEntries(goodCache).filter { it.isAnime })
+            val failures = if (animeEntries == null) (cached?.consecutiveFailures ?: 0) + 1 else 0
+
             val fresh = CalendarCacheSnapshot(
                 fetchedAtEpochMs = now,
                 horizonEndEpochMs = now + SimklCalendarParser.HORIZON_FUTURE_DAYS * MILLIS_PER_DAY,
-                entries = entries,
-                consecutiveFailures = 0,
-                nextRetryAtEpochMs = 0L,
+                entries = keepAiredEntries(goodCache, entries, now) + entries,
+                consecutiveFailures = failures,
+                nextRetryAtEpochMs = if (failures > 0) now + computeBackoffMs(failures) else 0L,
                 parseVersion = SimklCalendarParser.PARSE_VERSION
             )
             val persisted = when (persistBestEffort(profileId, fresh, entryGeneration)) {
@@ -262,9 +278,13 @@ class CalendarRepository internal constructor(
         PersistOutcome.WRITE_FAILED
     }
 
-    private suspend fun fetchAndParse(nowEpochMs: Long): List<SimklCalendarEntry> {
+    private suspend fun fetchAndParse(
+        url: String,
+        feed: SimklCalendarFeed,
+        nowEpochMs: Long
+    ): List<SimklCalendarEntry> {
         val request = Request.Builder()
-            .url(calendarUrl)
+            .url(url)
             .cacheControl(NO_HTTP_CACHE)
             .get()
             .build()
@@ -293,7 +313,7 @@ class CalendarRepository internal constructor(
                                 )
                             }
                             BoundedInputStream(res.body.byteStream(), MAX_RESPONSE_BODY_BYTES).use { stream ->
-                                SimklCalendarParser.parse(stream, nowEpochMs)
+                                SimklCalendarParser.parse(stream, nowEpochMs, feed)
                             }
                         }
                         if (continuation.isActive) {
@@ -354,12 +374,39 @@ class CalendarRepository internal constructor(
     internal companion object {
         private const val TAG = "CalendarRepository"
         internal const val SIMKL_TV_CALENDAR_URL = "https://data.simkl.in/calendar/v2/tv.json"
+        internal const val SIMKL_ANIME_CALENDAR_URL = "https://data.simkl.in/calendar/v2/anime.json"
         internal const val CACHE_TTL_MS: Long = 6L * 60L * 60L * 1000L
         internal const val INITIAL_BACKOFF_MS: Long = 30L * 60L * 1000L
         internal const val MAX_BACKOFF_MS: Long = 6L * 60L * 60L * 1000L
         internal const val MAX_RESPONSE_BODY_BYTES: Long = 16L * 1024L * 1024L
         private const val MILLIS_PER_DAY: Long = 24L * 60L * 60L * 1000L
         private val NO_HTTP_CACHE: CacheControl = CacheControl.Builder().noCache().noStore().build()
+
+        /** The agenda looks back 7 local days; one more covers zones behind UTC. */
+        private const val KEEP_AIRED_DAYS: Long = 8L
+
+        /**
+         * Entries of [previous] that aired in the last [KEEP_AIRED_DAYS] days and that the [fresh]
+         * feed no longer covers: dated up to yesterday (its first day, which can be partial) and not in
+         * it. A later entry missing from it was moved or cancelled. A snapshot
+         * from another parse rule gives nothing.
+         */
+        internal fun keepAiredEntries(
+            previous: CalendarCacheSnapshot?,
+            fresh: List<SimklCalendarEntry>,
+            nowEpochMs: Long
+        ): List<SimklCalendarEntry> {
+            val yesterday = Instant.ofEpochMilli(nowEpochMs).atZone(ZoneOffset.UTC).toLocalDate().minusDays(1)
+            // ISO dates compare as text.
+            val kept = yesterday.minusDays(KEEP_AIRED_DAYS - 1).toString()..yesterday.toString()
+            val listed = fresh.mapTo(HashSet()) { Triple(it.simklId, it.season, it.episode) }
+            return currentRuleEntries(previous).filter {
+                it.airDateIso in kept && Triple(it.simklId, it.season, it.episode) !in listed
+            }
+        }
+
+        private fun currentRuleEntries(snapshot: CalendarCacheSnapshot?): List<SimklCalendarEntry> =
+            snapshot?.takeIf { it.parseVersion == SimklCalendarParser.PARSE_VERSION }?.entries.orEmpty()
 
         internal fun isBackoffActive(nowEpochMs: Long, nextRetryAtEpochMs: Long): Boolean {
             if (nextRetryAtEpochMs <= nowEpochMs) return false

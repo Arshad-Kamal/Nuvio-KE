@@ -32,8 +32,8 @@ import org.junit.Test
 /**
  * Tracker-side ownership of a handed-off torrent session: a released player that holds no
  * session leaves the stream up, and ExternalPlaybackTracker shuts it down when the external
- * player returns. PlayerViewModel's own detach (controller.torrentSession nulled before
- * stopAndRelease) is NOT pinned here (no PlayerRuntimeController harness); it is covered by
+ * player returns. PlayerViewModel's own detach (controller.torrentSession nulled in onLaunched,
+ * before stopAndRelease) is NOT pinned here (no PlayerRuntimeController harness); it is covered by
  * on-device check S8 in docs/specs/012-shield-checks.md.
  */
 @OptIn(ExperimentalCoroutinesApi::class)

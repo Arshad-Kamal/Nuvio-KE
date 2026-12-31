@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.player
 
+import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.PlaceholderStreamPolicy.isShortPlaceholderDuration
 import com.nuvio.tv.data.local.AutoSkipSegmentType
@@ -204,8 +205,8 @@ internal fun PlayerRuntimeController.recomputeNextEpisode(resetVisibility: Boole
         hasAired = playable,
         unairedMessage = when {
             playable -> null
-            !aired -> context.getString(com.nuvio.tv.R.string.next_episode_not_aired_yet)
-            else -> context.getString(com.nuvio.tv.R.string.episodes_unavailable)
+            !aired -> textContext.getString(R.string.next_episode_not_aired_yet)
+            else -> textContext.getString(R.string.episodes_unavailable)
         }
     )
     applyRecomputedNextEpisode(nextInfo, resetVisibility)
@@ -419,6 +420,10 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
 private const val BINGE_LOOKAHEAD_TRIGGER_MS = 6L * 60L * 1000L
 
 internal fun PlayerRuntimeController.evaluatePostPlayOverlayVisibility(positionMs: Long, durationMs: Long) {
+    if (sleepTimer.endsWithThisTitle(sleepTarget)) {
+        dropAutoPlayForSleep()
+        return
+    }
     maybePrefetchNextEpisodeForBinge(positionMs, durationMs)
     if (!hasRenderedFirstFrame) return
     // Short debrid/error clips must never arm next-episode auto-play (see #2819).
@@ -479,7 +484,7 @@ internal fun PlayerRuntimeController.showStreamSourceIndicator(stream: Stream) {
     _uiState.update {
         it.copy(
             showStreamSourceIndicator = true,
-            streamSourceIndicatorText = "Source: $chosenSource"
+            streamSourceIndicatorText = textContext.getString(R.string.player_source_indicator, chosenSource)
         )
     }
     hideStreamSourceIndicatorJob = scope.launch {
@@ -550,7 +555,7 @@ internal fun PlayerRuntimeController.fetchParentalGuide(id: String?) {
     scope.launch {
         val guide = parentalGuideRepository.getParentalGuide(imdbId) ?: return@launch
 
-        val warnings = guide.toParentalWarnings(context::getString).take(5)
+        val warnings = guide.toParentalWarnings(textContext::getString).take(5)
 
         _uiState.update {
             it.copy(

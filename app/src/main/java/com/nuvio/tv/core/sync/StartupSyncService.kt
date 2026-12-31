@@ -9,7 +9,6 @@ import com.nuvio.tv.data.local.StartupSyncPreferences
 import com.nuvio.tv.data.local.WatchProgressPreferences
 import com.nuvio.tv.data.repository.AddonRepositoryImpl
 import com.nuvio.tv.data.repository.LibraryRepositoryImpl
-import com.nuvio.tv.data.repository.WatchProgressRepositoryImpl
 import com.nuvio.tv.domain.model.AuthState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,7 +65,6 @@ class StartupSyncService @Inject constructor(
     private val profileSettingsSyncService: ProfileSettingsSyncService,
     private val profileSyncService: ProfileSyncService,
     private val addonRepository: AddonRepositoryImpl,
-    private val watchProgressRepository: WatchProgressRepositoryImpl,
     private val libraryRepository: LibraryRepositoryImpl,
     private val watchProgressPreferences: WatchProgressPreferences,
     private val profileManager: ProfileManager,
@@ -666,21 +664,10 @@ class StartupSyncService @Inject constructor(
         return try {
             Log.d(TAG, "Starting watched items delta sync for profile $profileId")
             val watchedItemsResult = watchedItemsSyncService.syncDeltaFromRemote(profileId).getOrElse { throw it }
-            watchProgressRepository.hasCompletedInitialWatchedItemsPull = true
             Log.d(
                 TAG,
                 "Watched items sync applied ${watchedItemsResult.upsertedItems} upserts and ${watchedItemsResult.deletedItems} deletes (snapshot=${watchedItemsResult.usedSnapshot})"
             )
-            // Unconfirmed after a DELTA pull (e.g. the startup snapshot failed): a full push
-            // confirms the profile so incremental pushes advance the deletion watermark again
-            // (PushWatermarkGate). Delta pulls applied remote deletes locally first; a snapshot
-            // result never triggers it (an empty snapshot keeps every local item unreported).
-            val unconfirmedAfterDelta = !watchedItemsResult.usedSnapshot &&
-                !watchedItemsSyncService.isPushConfirmed(profileId)
-            if (watchedItemsResult.preservedLocalItems || unconfirmedAfterDelta) {
-                Log.d(TAG, "Detected unsynced or unconfirmed watched items, pushing to remote")
-                watchedItemsSyncService.pushToRemote(profileId)
-            }
             true
         } catch (e: CancellationException) {
             throw e
@@ -694,15 +681,10 @@ class StartupSyncService @Inject constructor(
         return try {
             Log.d(TAG, "Starting watched items snapshot sync for profile $profileId")
             val watchedItemsResult = watchedItemsSyncService.syncSnapshotFromRemote(profileId).getOrElse { throw it }
-            watchProgressRepository.hasCompletedInitialWatchedItemsPull = true
             Log.d(
                 TAG,
                 "Watched items snapshot applied ${watchedItemsResult.upsertedItems} upserts and ${watchedItemsResult.deletedItems} deletes (snapshot=${watchedItemsResult.usedSnapshot})"
             )
-            if (watchedItemsResult.preservedLocalItems) {
-                Log.d(TAG, "Detected unsynced watched items after snapshot, pushing to remote")
-                watchedItemsSyncService.pushToRemote(profileId)
-            }
             true
         } catch (e: CancellationException) {
             throw e
@@ -733,14 +715,12 @@ class StartupSyncService @Inject constructor(
         failureMessage: String,
         useSnapshot: Boolean
     ): Result<Unit> {
-        watchProgressRepository.isSyncingFromRemote = true
         try {
             val syncResult = if (useSnapshot) {
                 watchProgressSyncService.syncSnapshotFromRemote(profileId).getOrElse { throw it }
             } else {
                 watchProgressSyncService.syncDeltaFromRemote(profileId).getOrElse { throw it }
             }
-            watchProgressRepository.hasCompletedInitialPull = true
             Log.d(
                 TAG,
                 "Watch progress sync applied ${syncResult.upsertedEntries} upserts and ${syncResult.deletedEntries} deletes (snapshot=${syncResult.usedSnapshot})"
@@ -750,21 +730,12 @@ class StartupSyncService @Inject constructor(
             if (syncResult.deletedEntries > 0) {
                 evictDeletedFromContinueWatchingCache(profileId)
             }
-            // Unconfirmed after a delta pull: same rule as pullWatchedItemsDelta.
-            val unconfirmedAfterDelta = !syncResult.usedSnapshot &&
-                !watchProgressSyncService.isPushConfirmed(profileId)
-            if (syncResult.preservedLocalItems || unconfirmedAfterDelta) {
-                Log.d(TAG, "Detected unsynced or unconfirmed watch progress, pushing to remote")
-                watchProgressSyncService.pushToRemote(profileId)
-            }
             return Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, failureMessage, e.forLog())
             return Result.failure(e)
-        } finally {
-            watchProgressRepository.isSyncingFromRemote = false
         }
     }
 }

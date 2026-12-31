@@ -304,19 +304,22 @@ object ChannelIdentity {
 
     /**
      * Stable key of an M3U item: the normalised tvg-id when it has one (feeds of one channel share
-     * it), else the stream URL. Scoped by [sourceId] so two lists never collide.
+     * it), else a hash of the stream URL ([addressFreeKey], as every key here). Scoped by [sourceId]
+     * so two lists never collide.
      */
-    fun m3uKey(sourceId: String, tvgId: String?, url: String): String =
-        normalizeTvgId(tvgId)?.let { "$sourceId#id:$it" } ?: "$sourceId#url:$url"
+    internal fun m3uKey(sourceId: String, tvgId: String?, url: String, hash: AddressHash = AddressHash()): String =
+        addressFreeKey(normalizeTvgId(tvgId)?.let { "$sourceId#id:$it" } ?: "$sourceId#url:$url", hash)
 
     /**
      * Stable key of an Xtream live stream (Spec 109 S1): its `stream_id`, never its URL, which
      * carries the account's password, so a password change keeps favourites and recents.
      */
-    fun xtreamKey(sourceId: String, streamId: String): String = "$sourceId#xt:$streamId"
+    internal fun xtreamKey(sourceId: String, streamId: String, hash: AddressHash = AddressHash()): String =
+        addressFreeKey("$sourceId#xt:$streamId", hash)
 
     /** Stable key of a Stremio `tv` meta: id plus name, since addons reuse ids (RTVE `tve:RNE.TV`). */
-    fun stremioKey(sourceId: String, id: String, name: String): String = "$sourceId#st:$id|${name.trim()}"
+    internal fun stremioKey(sourceId: String, id: String, name: String, hash: AddressHash = AddressHash()): String =
+        addressFreeKey("$sourceId#st:$id|${name.trim()}", hash)
 
     /**
      * The channels of one playlist: items sharing a key become one channel whose streams keep
@@ -325,8 +328,9 @@ object ChannelIdentity {
      */
     fun channelsFromM3u(sourceId: String, playlist: M3uPlaylist): List<Channel> {
         val byKey = LinkedHashMap<String, Channel>()
+        val hash = AddressHash()
         for (e in playlist.entries) {
-            val key = m3uKey(sourceId, e.tvgId, e.url)
+            val key = m3uKey(sourceId, e.tvgId, e.url, hash)
             val stream = LiveStream(e.url, e.headers, e.drm, e.kodiProps.ifEmpty { null }, e.tags.ifEmpty { null })
             val existing = byKey[key]
             byKey[key] = when {

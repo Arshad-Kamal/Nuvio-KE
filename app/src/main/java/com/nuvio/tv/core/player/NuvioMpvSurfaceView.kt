@@ -683,19 +683,25 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return true
     }
 
-    /** Worker only: `sub-add` fetches the file before it returns. */
+    /** Worker only: `sub-add` fetches the file before it returns ([withMpvSubtitleFetchTimeout]). */
     private fun addAndSelectExternalSubtitleNow(url: String, title: String?, language: String?) {
         runCatching {
             // "cached" avoids duplicate re-loads for the same external subtitle.
             val safeTitle = title?.takeIf { it.isNotBlank() }
             val safeLanguage = language?.takeIf { it.isNotBlank() }
-            when {
-                safeTitle != null && safeLanguage != null ->
-                    mpv.command("sub-add", url, "cached", safeTitle, safeLanguage)
-                safeTitle != null ->
-                    mpv.command("sub-add", url, "cached", safeTitle)
-                else ->
-                    mpv.command("sub-add", url, "cached")
+            withMpvSubtitleFetchTimeout(
+                url = url,
+                read = { mpv.getPropertyDouble("network-timeout") },
+                write = { mpv.setPropertyDouble("network-timeout", it) }
+            ) {
+                when {
+                    safeTitle != null && safeLanguage != null ->
+                        mpv.command("sub-add", url, "cached", safeTitle, safeLanguage)
+                    safeTitle != null ->
+                        mpv.command("sub-add", url, "cached", safeTitle)
+                    else ->
+                        mpv.command("sub-add", url, "cached")
+                }
             }
             mpv.setPropertyBoolean("sub-visibility", true)
         }.onFailure {
@@ -1058,6 +1064,36 @@ internal fun mpvWatchdogFireInput(
         streamHasVideoTrack = "video" in types,
         videoTrackSelected = videoSelected
     )
+}
+
+/** mpv's own `network-timeout` default, put back when the running value could not be read. */
+private const val MPV_NETWORK_TIMEOUT_DEFAULT_SEC = 60.0
+/**
+ * Per network wait, not for the whole fetch. Leaving the player waits for it on the main thread, so a host that never
+ * answers stays under Android's 5 s "not responding" limit; one that redirects, drips or stalls mid-file can pass it.
+ */
+private const val MPV_SUBTITLE_FETCH_TIMEOUT_SEC = 4.0
+
+/**
+ * Spec 221 L2-04: runs [add] (a `sub-add` of [url], which holds the mpv worker until it returns) with mpv's
+ * `network-timeout` cut to [MPV_SUBTITLE_FETCH_TIMEOUT_SEC] when mpv fetches [url] itself, so a host that accepts
+ * and never answers cannot hold every seek, pause and exit for mpv's 60 s. mpv reads the option at each open, so the
+ * stream already playing keeps its own; the old value is back before the next queued call. A local file changes nothing.
+ */
+internal fun withMpvSubtitleFetchTimeout(
+    url: String,
+    read: () -> Double?,
+    write: (Double) -> Unit,
+    add: () -> Unit
+) {
+    if ("://" !in url) return add()
+    val before = read() ?: MPV_NETWORK_TIMEOUT_DEFAULT_SEC
+    write(MPV_SUBTITLE_FETCH_TIMEOUT_SEC)
+    try {
+        add()
+    } finally {
+        write(before)
+    }
 }
 
 /** Spec 184 D1: the one thread every runtime libmpv call runs on (one player at a time); a daemon, never holding the process. */

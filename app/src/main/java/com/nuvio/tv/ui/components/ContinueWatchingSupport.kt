@@ -49,6 +49,10 @@ internal class ExpiringUrlBlacklist(
         }
     }
 
+    fun remove(url: String) {
+        addedAtMs.remove(url)
+    }
+
     /** Forgets every entry (tests; Spec 114 rating posters after a verified save). */
     fun clear() = addedAtMs.clear()
 }
@@ -122,8 +126,18 @@ internal fun continueWatchingShouldBlur(
     useEpisodeThumbnails: Boolean,
     preferPosterArtwork: Boolean = false
 ): Boolean {
-    if (!blurUnwatchedEpisodes || !useEpisodeThumbnails) return false
+    if (!blurUnwatchedEpisodes) return false
     if (item is ContinueWatchingItem.InProgress && item.progress.isCompleted()) return false
+    return continueWatchingShowsEpisodePicture(item, useEpisodeThumbnails, preferPosterArtwork)
+}
+
+/** Whether [continueWatchingImageModel] gives this item its episode's picture, not the title's own art. */
+internal fun continueWatchingShowsEpisodePicture(
+    item: ContinueWatchingItem,
+    useEpisodeThumbnails: Boolean,
+    preferPosterArtwork: Boolean = false
+): Boolean {
+    if (!useEpisodeThumbnails) return false
     val thumbnail = when (item) {
         is ContinueWatchingItem.InProgress -> item.episodeThumbnail
         is ContinueWatchingItem.NextUp -> item.info.thumbnail

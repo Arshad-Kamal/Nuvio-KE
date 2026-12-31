@@ -110,6 +110,25 @@ class OkHttpClientArchitectureTest {
         assertEquals(appUserAgent(), server.takeRequest().getHeader("User-Agent"))
     }
 
+    // Spec 217 L15-09.
+    @Test
+    fun `a redirect with a max-age is followed from the cache`() {
+        val cache = okhttp3.Cache(java.nio.file.Files.createTempDirectory("s217").toFile(), 1L shl 20)
+        val client = OkHttpClient.Builder()
+            .cache(cache)
+            .addNetworkInterceptor(noStoreOnErrorNetworkInterceptor())
+            .build()
+        server.enqueue(
+            MockResponse().setResponseCode(307).setHeader("Location", "/moved").setHeader("Cache-Control", "public, max-age=10800")
+        )
+        server.enqueue(MockResponse().setBody("{}").setHeader("Cache-Control", "public, max-age=14400"))
+
+        repeat(3) { client.newCall(Request.Builder().url(server.url("/catalog")).build()).execute().use { it.body.string() } }
+
+        assertEquals(2, server.requestCount)
+        cache.delete()
+    }
+
     @Test
     fun `error responses are marked no-store, successes are untouched`() {
         val client = OkHttpClient.Builder()

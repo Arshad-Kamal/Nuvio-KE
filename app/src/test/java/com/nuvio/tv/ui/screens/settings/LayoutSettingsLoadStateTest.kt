@@ -6,6 +6,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import com.nuvio.tv.MainDispatcherRule
 import com.nuvio.tv.core.profile.ProfileManager
+import com.nuvio.tv.core.qr.QrCodeGenerator
+import com.nuvio.tv.core.server.DeviceIpAddress
+import com.nuvio.tv.core.server.StreamBadgeConfigServer
 import com.nuvio.tv.core.streams.StreamBadgeSettings
 import com.nuvio.tv.core.sync.HomeCatalogSettingsSyncService
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
@@ -16,6 +19,8 @@ import com.nuvio.tv.data.local.TrailerSettingsDataStore
 import com.nuvio.tv.domain.model.TrailerAutoplayMode
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkAll
 import io.mockk.verify
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -26,21 +31,27 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import kotlin.time.Duration.Companion.minutes
 
 /** Spec 31 S7d: rows wait for stored values; the placeholders equal the stores' defaults. */
 class LayoutSettingsLoadStateTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @After
+    fun tearDown() = unmockkAll()
 
     /** A store whose data never emits: its bindings never load. */
     private object SilentStore : DataStore<Preferences> {
@@ -164,5 +175,26 @@ class LayoutSettingsLoadStateTest {
         advanceUntilIdle()
 
         verify(exactly = 1) { sync.triggerPush() }
+    }
+
+    @Test
+    fun `the badge page closes at its time limit, counted from its last start`() = runTest(mainDispatcherRule.dispatcher) {
+        val server = mockk<StreamBadgeConfigServer>(relaxed = true)
+        mockkObject(DeviceIpAddress, QrCodeGenerator, StreamBadgeConfigServer.Companion)
+        every { DeviceIpAddress.get(any()) } returns "10.0.0.2"
+        every { QrCodeGenerator.generate(any(), any()) } returns mockk(relaxed = true)
+        every { StreamBadgeConfigServer.startOnAvailablePort(any(), any(), any(), any(), any(), any()) } returns server
+        val vm = viewModel()
+        advanceUntilIdle()
+
+        vm.startStreamBadgeQrMode()
+        advanceTimeBy(6.minutes)
+        vm.stopStreamBadgeQrMode()
+        vm.startStreamBadgeQrMode()
+        advanceTimeBy(LayoutSettingsViewModel.STREAM_BADGE_QR_LIFETIME - 1.minutes)
+        assertTrue(vm.streamBadgeUiState.value.isQrModeActive)
+        advanceTimeBy(2.minutes)
+        assertFalse(vm.streamBadgeUiState.value.isQrModeActive)
+        verify(exactly = 2) { server.stop() }
     }
 }

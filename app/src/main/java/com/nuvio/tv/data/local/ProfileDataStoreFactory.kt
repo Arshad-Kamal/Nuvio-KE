@@ -77,6 +77,7 @@ class ProfileDataStoreFactory @Inject constructor(
         // Device-wide player settings (Spec 33 D1): survive sign-out by decision Q1.
         DEVICE_PLAYER_SETTINGS_STORE_NAME,
         "profile_lock_state",
+        // ProfileDataStore's, opened through this factory (Spec 201 L14-03); its own clearAll wipes it.
         "profile_settings",
         // Device-scoped by their own store docs, not factory-cached — without these
         // they are classified as profile data and wiped on sign-out.
@@ -92,7 +93,7 @@ class ProfileDataStoreFactory @Inject constructor(
         "episode_options_prefs"
     )
 
-    /** Set of DataStore file names that were reset due to corruption during this session. */
+    /** Set of profile-scoped DataStore file names that were reset due to corruption during this session. */
     val corruptedFileNames: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun get(profileId: Int, featureName: String): DataStore<Preferences> {
@@ -125,7 +126,9 @@ class ProfileDataStoreFactory @Inject constructor(
     }
 
     suspend fun clearProfileScopedData() = withContext(Dispatchers.IO) {
-        val cachedStores = synchronized(lock) { cache.toMap() }
+        // Not a retained store: clearing the profile list here would switch the active profile while its stores
+        // are being swept. The sign-out clears it afterwards.
+        val cachedStores = synchronized(lock) { cache.filterKeys { it !in retainedStandaloneDataStoreNames } }
         cachedStores.forEach { (fileName, scoped) -> clearBestEffort(fileName, scoped.store) }
         corruptedFileNames.clear()
 
@@ -200,7 +203,7 @@ class ProfileDataStoreFactory @Inject constructor(
                     recovered
                 } else {
                     Log.e("ProfileDataStoreFactory", "DataStore shadow copy unavailable ($fileName) — resetting to empty preferences")
-                    corruptedFileNames.add(fileName)
+                    if (fileName !in retainedStandaloneDataStoreNames) corruptedFileNames.add(fileName)
                     emptyPreferences()
                 }
             },
@@ -351,8 +354,17 @@ private class ShadowCopyDataStore(
         }
 
     override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
-        val result = delegate.updateData(transform)
-        scope.launch(Dispatchers.IO) { shadowCopy.run() }
+        // DataStore runs the edit block in the caller's context, often Main, and some decode and re-encode a whole
+        // history (Spec 217 X1-03). Only the block moves: a hop before delegate.updateData could reorder two
+        // writes the same thread starts one after the other.
+        val result = delegate.updateData { current -> withContext(Dispatchers.Default) { transform(current) } }
+        if (result == emptyPreferences()) {
+            // A wiped store takes its copy with it before returning: a kill in between would leave the signed-out
+            // household's data to recover from.
+            withContext(Dispatchers.IO) { shadowCopy.run() }
+        } else {
+            scope.launch(Dispatchers.IO) { shadowCopy.run() }
+        }
         return result
     }
 }

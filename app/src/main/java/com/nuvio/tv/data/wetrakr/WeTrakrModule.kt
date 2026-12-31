@@ -255,7 +255,7 @@ object WeTrakrModule {
     ): Set<TrackingProvider> = setOf(
         WeTrakrTrackingProvider(
             accounts, deviceAuth, setup,
-            WeTrakrScrobbler(session, writer, BuildConfig.VERSION_NAME, profileManager.activeProfileId),
+            WeTrakrScrobbler(session, writer, BuildConfig.VERSION_NAME),
             quota, profileManager.activeProfileId,
             CoroutineScope(SupervisorJob() + Dispatchers.Default)
         )

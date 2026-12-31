@@ -105,8 +105,8 @@ android {
         applicationId = "com.nuvio.tv.ke"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1518
-        versionName = "1.4.0"
+        versionCode = 1554
+        versionName = "1.5.0"
         resValue("string", "app_name", "Nuvio KE")
         // JUnit4 instrumented tests (Spec 55 C5: StripListRowFocusTest); AGP sets no runner by default.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -314,6 +314,8 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Robolectric tests read real resources (Spec 192 T3e: the bundled fonts).
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -338,8 +340,10 @@ val largeHeapTests = tasks.register<Test>("testFullDebugLargeHeapUnitTest") {
 // OutOfMemoryError showed pre-existing tests pinning ~290 MB through MockK's recorded calls (the RAM-helper benchmark's
 // 100k calls, 16 MB font buffers passed to a mocked AssHandler.addFont), so the suite's growth no longer fit.
 // The LargeHeap task keeps the default heap.
+// A full heap ends the JVM at once (Spec 214 W1; Arshad, escalation f7f375ff): it once hung in GC for three hours.
 tasks.withType<Test>().matching { it.name == "testFullDebugUnitTest" }.configureEach {
     maxHeapSize = "1g"
+    jvmArgs("-XX:+ExitOnOutOfMemoryError")
     useJUnit { excludeCategories(largeHeapCategory) }
     finalizedBy(largeHeapTests)
 }
@@ -492,7 +496,13 @@ dependencies {
     implementation("io.github.peerless2012:ass-kt:$assAndroidVersion")
     // Local nextlib-mediainfo fork (static FFmpeg; no libav*.so in final AAR)
     implementation(files("libs/nextlib-mediainfo-local.aar"))
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    // mpv-android-lib 0.1.12 with a patched FFmpeg, shipped ABIs only (libs/README.md, Spec 221). An x86 emulator
+    // build takes the unpatched Maven library: never ship one.
+    if ((project.findProperty("nuvio.genAbi") as String?)?.startsWith("x86") == true) {
+        implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    } else {
+        implementation(files("libs/mpv-android-lib-local.aar"))
+    }
 
     // Markdown rendering
     implementation(libs.markdown.renderer.m3)
@@ -526,6 +536,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("io.mockk:mockk:1.13.12")
     testImplementation(libs.mockwebserver)
+    // Robolectric: JVM tests that need the Android graphics stack (Spec 192 T3e NastaliqTypeTest).
+    testImplementation(libs.robolectric)
     // Real org.json for JVM unit tests: android.jar's org.json is a stub that returns
     // null under isReturnDefaultValues (BingeGroupCache/StreamLinkCache/DeviceAssessmentApplier
     // serialize with JSONObject). It used to arrive transitively via the removed CloudStream

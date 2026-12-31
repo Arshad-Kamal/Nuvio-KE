@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.profile
 
+import com.nuvio.tv.domain.model.AuthState
 import com.nuvio.tv.domain.model.UserProfile
 
 /** Spec 43: the most picker items (profiles + Add) drawn at full size; six use the compact avatar and gap. */
@@ -50,6 +51,13 @@ internal fun profileOptionRows(canDelete: Boolean, hasPin: Boolean): List<Profil
     }
     if (canDelete) add(ProfileOption.DELETE)
 }
+
+/**
+ * Whether [option] can be used now (Spec 202 D6): a PIN is kept by the account, so Set PIN needs one
+ * signed in. Loading counts as signed in: the row never flashes dimmed while a saved login opens.
+ */
+internal fun profileOptionEnabled(option: ProfileOption, authState: AuthState): Boolean =
+    option != ProfileOption.SET_PIN || authState != AuthState.SignedOut
 
 /**
  * U12: the primary profile's name when [profile] uses the primary's addons ("Shares Arshad's

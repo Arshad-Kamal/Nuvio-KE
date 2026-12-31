@@ -33,6 +33,7 @@ import com.nuvio.tv.data.local.OsdControlsLayout
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
+import com.nuvio.tv.data.local.SubtitleBoxCorners
 import com.nuvio.tv.data.local.SubtitleEdgeStyle
 import com.nuvio.tv.data.local.SubtitleStylePreset
 import com.nuvio.tv.ui.util.findActivity
@@ -144,9 +145,11 @@ internal fun PlaybackSettingsSections(
     onSetUseForcedSubtitles: (Boolean) -> Unit,
     onSetAddonSubtitlesEnabled: (Boolean) -> Unit,
     onSetSubtitleAutoSyncEnabled: (Boolean) -> Unit,
+    onSetSubtitlesAfterRewind: (Boolean) -> Unit,
     onSetSubtitleShowOnlyPreferredLanguages: (Boolean) -> Unit,
     onSetSubtitleStripSdh: (Boolean) -> Unit,
     onSetSubtitleEdgeStyle: (SubtitleEdgeStyle) -> Unit,
+    onSetSubtitleBoxCorners: (SubtitleBoxCorners) -> Unit,
     onSetSubtitleOutlineWidth: (Int) -> Unit,
     onSetSubtitleHdrStyleEnabled: (Boolean) -> Unit,
     onSetSubtitleHdrTextColor: (Int) -> Unit,
@@ -227,7 +230,12 @@ internal fun PlaybackSettingsSections(
             if (section == PlaybackSection.SUBTITLES) {
                 val style = playerSettings.subtitleStyle
                 val hdrPreview = hdrRowFocused && style.hdrStyleEnabled
-                SubtitlePreview(style = style, hdr = hdrPreview)
+                // Libmpv can't round the box, so with it set the preview keeps the corners sharp (Spec 213).
+                val mpvOnly = !playerSettings.internalPlayerEngine.usesExoPlayer
+                SubtitlePreview(
+                    style = if (mpvOnly) style.copy(boxCorners = SubtitleBoxCorners.SHARP) else style,
+                    hdr = hdrPreview
+                )
             }
         }
     ) {
@@ -313,12 +321,14 @@ internal fun PlaybackSettingsSections(
                 onSetUseForcedSubtitles = onSetUseForcedSubtitles,
                 onSetAddonSubtitlesEnabled = onSetAddonSubtitlesEnabled,
                 onSetSubtitleAutoSyncEnabled = onSetSubtitleAutoSyncEnabled,
+                onSetSubtitlesAfterRewind = onSetSubtitlesAfterRewind,
                 onSetSize = onSetSubtitleSize,
                 onSetVerticalOffset = onSetSubtitleVerticalOffset,
                 onSetBold = onSetSubtitleBold,
                 onSetPreset = onSetSubtitlePreset,
                 fontsViewModel = subtitleFonts,
                 onSetEdgeStyle = onSetSubtitleEdgeStyle,
+                onSetBoxCorners = onSetSubtitleBoxCorners,
                 onSetOutlineWidth = onSetSubtitleOutlineWidth,
                 onSetHdrStyleEnabled = onSetSubtitleHdrStyleEnabled,
                 onSetHdrBrightness = onSetSubtitleHdrBrightness,

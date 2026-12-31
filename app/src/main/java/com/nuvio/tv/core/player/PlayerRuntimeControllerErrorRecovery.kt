@@ -77,7 +77,7 @@ internal fun PlayerRuntimeController.showRecoveryOverlay() {
             error = null,
             isBuffering = true,
             showLoadingOverlay = true,
-            loadingMessage = context.getString(R.string.player_loading_buffering),
+            loadingMessage = textContext.getString(R.string.player_loading_buffering),
             showPauseOverlay = false
         )
     }
@@ -132,6 +132,17 @@ internal fun isRetryablePlaybackError(error: PlaybackException): Boolean {
 
         else -> false
     }
+}
+
+/**
+ * The link or its server failed, and only asking it again can help: a lost connection, or a status
+ * that may clear (5xx, 429). A permanent 4xx (the next source), a 416 (a start from 0) and an error
+ * about the file, a decoder or the sound have remedies of their own.
+ */
+internal fun isLinkFailure(error: PlaybackException): Boolean {
+    val status = error.findInvalidResponseCodeException()?.responseCode
+        ?: return PlaybackNetworkFailure.hasNetworkCause(error)
+    return !isPermanentHttpStatus(status) && status != 416
 }
 
 /**
@@ -311,7 +322,8 @@ private fun Throwable.findMostRelevantCauseMessage(): String? {
  * Attempts an automatic retry of the current stream, preserving the playback position.
  *
  * The first retry re-prepares the current player, and the second retry fully rebuilds it,
- * so recovery stays on the loading overlay until playback succeeds or finally fails. A track
+ * so recovery stays on the loading overlay until playback succeeds or finally fails; an in-place
+ * retry after the first frame keeps the picture instead. A track
  * that needs a warm decoder (Spec 57 D2) rebuilds on both: the error released its codec.
  *
  * Returns `true` if a retry was scheduled, `false` if the error should be shown to the user.
@@ -357,7 +369,7 @@ internal fun PlayerRuntimeController.attemptAutoRetry(
         _uiState.update {
             it.copy(
                 error = null,
-                showLoadingOverlay = if (inPlace) false else it.loadingOverlayEnabled,
+                showLoadingOverlay = if (inPlace && hasRenderedFirstFrame) false else it.loadingOverlayEnabled,
                 showPauseOverlay = false
             )
         }
@@ -1358,6 +1370,7 @@ private fun PlayerRuntimeController.retryPlaceholderFromFailureBox() {
             return@launch
         }
         ParallelRangeDataSource.releaseRetainedSession()
+        PrefetchWindowStore.clear()
         switchToSourceStream(row, handPicked = currentStreamHandPicked, fromPanel = false)
     }
     errorRetryJob = job
@@ -1545,6 +1558,7 @@ internal fun PlayerRuntimeController.refreshLinkAndReplay(failure: PlaybackFailu
             "MID_PLAY_LINK_REFRESH: replaying the row at ${positionMs}ms sameUrl=${rowUrl == refusedUrl}"
         )
         ParallelRangeDataSource.releaseRetainedSession()
+        PrefetchWindowStore.clear()
         if (positionMs > 0L) _uiState.update { it.copy(pendingSeekPosition = positionMs) }
         switchToSourceStream(row, handPicked = currentStreamHandPicked, resetFailoverBudget = false, fromPanel = false)
         // The switch normalizes the URL ([PlayerMediaSourceFactory.normalizePlaybackRequest]); the

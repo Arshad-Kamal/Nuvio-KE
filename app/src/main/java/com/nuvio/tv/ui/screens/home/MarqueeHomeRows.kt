@@ -74,6 +74,7 @@ import com.nuvio.tv.domain.model.ContinueWatchingCardStyle
 import com.nuvio.tv.domain.model.ContinueWatchingItem
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.isPlaceholder
+import com.nuvio.tv.ui.artwork.LocalArtworkPicks
 import com.nuvio.tv.ui.components.NuvioScrollDefaults
 import com.nuvio.tv.ui.components.marquee.MarqueeActionTile
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -257,8 +258,10 @@ internal fun MarqueeHomeRowsList(
     val latestRowsForPrefetch = rememberUpdatedState(carouselRows)
     // Spec 114 P0-4: a key, so items skipped while the rating-poster setting loads are warmed once it settles.
     val ratingPosters by RatingPosters.state.collectAsState()
+    // Spec 211: the same picks as the cards, so a prefetch warms the picture the card asks for.
+    val picks = LocalArtworkPicks.current
 
-    LaunchedEffect(imageLoader, verticalRowListState, density, useLandscapePosters, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, ratingPosters) {
+    LaunchedEffect(imageLoader, verticalRowListState, density, useLandscapePosters, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, ratingPosters, picks.drawn) {
         snapshotFlow {
             val visible = verticalRowListState.layoutInfo.visibleItemsInfo
             (visible.firstOrNull()?.index ?: -1) to (visible.lastOrNull()?.index ?: -1)
@@ -272,7 +275,8 @@ internal fun MarqueeHomeRowsList(
                         val landscapeRow = row.usesLandscapeCards(useLandscapePosters)
                         for (i in 0 until minOf(VERTICAL_POSTER_PREFETCH_ITEMS_PER_ROW, row.items.list.size)) {
                             val spec = row.items.list[i].marqueeImageRequestSpec(
-                                landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, home, ratingPosters
+                                landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, home, ratingPosters,
+                                picks = picks
                             ) ?: continue
                             enqueueMarqueeImage(imageLoader, context, density, spec)
                         }
@@ -617,7 +621,8 @@ internal fun MarqueeRowSection(
         val rowItemCount = row.items.list.size
         // Spec 114 P0-4: a key, as in the vertical prefetcher.
         val ratingPosters by RatingPosters.state.collectAsState()
-        LaunchedEffect(rowKey, rowItemCount, landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, ratingPosters) {
+        val picks = LocalArtworkPicks.current
+        LaunchedEffect(rowKey, rowItemCount, landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, ratingPosters, picks.drawn) {
             // Arms whenever this row becomes the focused one and the vertical scroll has stopped.
             snapshotFlow { isActiveRow() && !isVerticalRowsScrollingState.value }
                 .distinctUntilChanged()
@@ -626,7 +631,8 @@ internal fun MarqueeRowSection(
                     delay(150) // Survive rapid vertical D-pad travel before spending image requests.
                     fun enqueueIfNeeded(item: ModernCarouselItem) {
                         item.marqueeImageRequestSpec(
-                            landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, home, ratingPosters
+                            landscapeRow, continueWatchingPoster, useEpisodeThumbnails, blurUnwatchedEpisodes, home, ratingPosters,
+                            picks = picks
                         )?.let { enqueueMarqueeImage(imageLoader, context, density, it) }
                     }
                     val items = currentRowState.value.items.list
@@ -665,9 +671,10 @@ internal fun MarqueeRowSection(
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
             val rowRestorerTarget = rememberFocusRestorerTarget {
-                // Index-keyed requesters resolve only while composed.
+                // Index-keyed requesters resolve only while composed. Clamped like isFocusTarget: a row that shrank
+                // while away sends focus to its new last card, not to card 1 (Spec 207 R6).
                 val visible = rowListState.layoutInfo.visibleItemsInfo
-                val idx = rowFocusedIndex.value.takeIf { i -> visible.any { it.index == i } }
+                val idx = rowFocusedIndex.value.coerceAtMost(lastFocusTarget.value).takeIf { i -> visible.any { it.index == i } }
                     ?: 0.takeIf { visible.any { it.index == 0 } }
                 idx?.let { requesters[it] } ?: FocusRequester.Default
             }

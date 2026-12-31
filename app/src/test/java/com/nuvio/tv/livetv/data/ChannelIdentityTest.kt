@@ -4,6 +4,7 @@ import com.nuvio.tv.data.local.localStoreJson
 import com.nuvio.tv.livetv.model.Channel
 import com.nuvio.tv.livetv.model.LiveStream
 import com.nuvio.tv.livetv.parse.M3uParser
+import com.nuvio.tv.livetv.source.ChannelPack
 import com.nuvio.tv.livetv.source.LiveSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -19,7 +20,9 @@ class ChannelIdentityTest {
         assertEquals("src#xt:101", ChannelIdentity.xtreamKey("src", "101"))
         // Apart from an M3U item's URL key: a get.php list and a login never share keys.
         val url = "http://tv.example.net/live/u/p/101.ts"
-        assertEquals("src#url:$url", ChannelIdentity.m3uKey("src", null, url))
+        val key = ChannelIdentity.m3uKey("src", null, url)
+        assertEquals("src#uh:" + ChannelPack.scanKey("url:$url"), key)
+        assertNotEquals(ChannelIdentity.xtreamKey("src", "101"), key)
     }
 
     @Test
@@ -242,7 +245,7 @@ class ChannelIdentityTest {
         assertTrue(dw.altNames.isEmpty()) // the first item names the channel; it had no tvg-name
         assertEquals(listOf("https://example.org/dw-sd.m3u8", "https://example.org/dw-hd.m3u8"), dw.streams.map { it.url })
         val noId = channels[1]
-        assertEquals("src1#url:https://example.org/noid.m3u8", noId.key)
+        assertEquals(addressFreeKey("src1#url:https://example.org/noid.m3u8"), noId.key)
         assertNull(noId.country)
         assertTrue(noId.altNames.isEmpty()) // tvg-name equal to the title is not an extra name
         assertEquals(mapOf("Referer" to "https://r.example/"), noId.streams.single().headers)
@@ -344,5 +347,42 @@ class ChannelIdentityTest {
         assertEquals(p.entries.mapNotNull { ChannelIdentity.normalizeTvgId(it.tvgId) }.toSet().size, channels.size)
         assertEquals("in", channels.first().country)
         assertEquals(channels.size, channels.map { it.key }.toSet().size)
+    }
+
+    @Test
+    fun `no key maker leaves an address in a key, and an old key converts to the new one (Spec 220 D11)`() {
+        val url = "http://tv.example.net/live/user/pass/101.ts"
+        val made = mapOf(
+            "s#url:$url" to ChannelIdentity.m3uKey("s", null, url),
+            "s#url:rtsp-without-scheme" to ChannelIdentity.m3uKey("s", " ", "rtsp-without-scheme"),
+            "s#id:$url" to ChannelIdentity.m3uKey("s", url, "https://example.org/x"),
+            "s#st:$url|News" to ChannelIdentity.stremioKey("s", url, "News"),
+            "pack#ch:$url" to ChannelPack.channelKey(url, "News", null)
+        )
+        for ((old, new) in made) {
+            assertTrue(new, Regex("""(s|pack)#uh:[0-9a-f]{16}""").matches(new!!))
+            assertEquals(new, addressFreeKey(old))
+            assertEquals(new, addressFreeKey(new)) // converting twice changes nothing
+        }
+        assertEquals(made.size, made.values.toSet().size)
+        for (kept in listOf("s#id:a.in", "s#xt:101", "s#st:tve:RNE.TV|Radio 3", "pack#nc:bbc|uk", "plain")) {
+            assertEquals(kept, addressFreeKey(kept))
+        }
+    }
+
+    @Test
+    fun `one hash serves a batch and gives the scan store's keys`() {
+        val hash = AddressHash()
+        for (text in listOf("abc", "https://a/1.m3u8", "", "https://a/2.m3u8", "abc", "ব")) {
+            assertEquals(ChannelPack.scanKey(text), hash.of(text))
+        }
+    }
+
+    @Test
+    fun `in a converted map the entry already under the new key wins, whatever the order`() {
+        val old = "s#url:http://h/u/p/1"
+        val new = addressFreeKey(old)
+        assertEquals(mapOf(new to 2, "s#id:a" to 3), addressFreeKeys(mapOf(old to 1, new to 2, "s#id:a" to 3)))
+        assertEquals(mapOf(new to 2), addressFreeKeys(mapOf(new to 2, old to 1)))
     }
 }

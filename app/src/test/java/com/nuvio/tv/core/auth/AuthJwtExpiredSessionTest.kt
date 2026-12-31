@@ -328,7 +328,11 @@ class AuthJwtExpiredSessionTest {
     // Unreadable storage is not a server refusal: signed out, no unexpected-logout notice, no wipe.
     @Test
     fun `an unreadable saved session opens signed out without a wipe`() = runBlocking {
-        val fixture = fixture(restore = { throw IOException("corrupt session storage") })
+        // The library's own first status: from Initializing, a collector that starts after the restore failed would set Loading again.
+        val fixture = fixture(
+            restore = { throw IOException("corrupt session storage") },
+            initialStatus = SessionStatus.NotAuthenticated(isSignOut = false)
+        )
         try {
             withTimeout(2_000) { while (fixture.manager.authState.value !is AuthState.SignedOut) delay(10) }
 

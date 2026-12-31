@@ -26,6 +26,7 @@ class BackupCatalogGuardTest {
         "audio_name" to "TrackPreferenceDataStore key name",
         "sub_name" to "TrackPreferenceDataStore key name",
         "sub_addon_name" to "TrackPreferenceDataStore key name",
+        "sub2_addon_name" to "TrackPreferenceDataStore key name",
         "Broadcasters" to "LiveSourceManager.PRESET_NAME: a source label",
         "datastore" to "the DataStore folder; its files are the stores named above",
         "content_filter_packs.json" to "BuiltInPacks.ASSET_NAME: an APK asset (Spec 117), read-only",

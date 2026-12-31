@@ -930,6 +930,8 @@ class ContinueWatchingPremiereTest {
         assertEquals("S1 E1", card.cornerLabel)
         assertNull(card.cornerLabelTrailing)
         assertEquals(CardChipTone.DEFAULT, card.cornerLabelTone)
+        // Spec 191 D1: no countdown, so a poster card falls back to the episode code.
+        assertEquals(listOf(CardChip("S1 E1")), card.cornerChips(posterCard = true))
     }
 
     @Test
@@ -973,6 +975,12 @@ class ContinueWatchingPremiereTest {
         assertEquals("IN 3 DAYS", unairedCard.cornerLabelTrailing)
         // cornerLabelTone applies only to the trailing countdown chip; episode code stays as-built.
         assertEquals(CardChipTone.PREMIERE, unairedCard.cornerLabelTone)
+        // Spec 191 D1: landscape keeps both chips; a poster card shows the countdown alone.
+        assertEquals(
+            listOf(CardChip("S1 E1"), CardChip("IN 3 DAYS", CardChipTone.PREMIERE)),
+            unairedCard.cornerChips(posterCard = false)
+        )
+        assertEquals(listOf(CardChip("IN 3 DAYS", CardChipTone.PREMIERE)), unairedCard.cornerChips(posterCard = true))
 
         val airedPremiere = ContinueWatchingItem.NextUp(
             unairedPremiere.info.copy(
@@ -991,6 +999,13 @@ class ContinueWatchingPremiereTest {
         assertEquals("NEXT UP · S1 E1", airedCard.cornerLabel)
         assertNull(airedCard.cornerLabelTrailing)
         assertEquals(CardChipTone.DEFAULT, airedCard.cornerLabelTone)
+        assertEquals(listOf(CardChip("NEXT UP · S1 E1")), airedCard.cornerChips(posterCard = false))
+        assertEquals(listOf(CardChip("S1 E1")), airedCard.cornerChips(posterCard = true))
+        // A non-CW card (Library shelf) sets no short label: a poster keeps its full label.
+        assertEquals(
+            listOf(CardChip("NEXT UP · S1 E1")),
+            airedCard.copy(cornerLabelShort = null).cornerChips(posterCard = true)
+        )
     }
 
     @Test
@@ -1034,6 +1049,47 @@ class ContinueWatchingPremiereTest {
 
         assertEquals("NEW SEASON · S2 E1", card.cornerLabel)
         assertEquals(CardChipTone.DEFAULT, card.cornerLabelTone)
+        assertEquals(listOf(CardChip("S2 E1")), card.cornerChips(posterCard = true))
+    }
+
+    @Test
+    fun `poster card chips keep the episode code for in-progress series and none for movies (Spec 191 D1)`() {
+        val context = mockk<Context>(relaxed = true)
+        every { context.getString(R.string.season_episode_format, 2, 4) } returns "S2 E4"
+        fun progress(type: String, season: Int?, episode: Int?) = ContinueWatchingItem.InProgress(
+            WatchProgress(
+                contentId = "tt7000001",
+                contentType = type,
+                name = "Sintel",
+                poster = null,
+                backdrop = null,
+                logo = null,
+                videoId = "tt7000001:2:4",
+                season = season,
+                episode = episode,
+                episodeTitle = null,
+                position = 600_000L,
+                duration = 1_800_000L,
+                lastWatched = nowMs
+            )
+        )
+        fun card(item: ContinueWatchingItem) = buildContinueWatchingItem(
+            item = item,
+            useLandscapePosters = false,
+            airsDateTemplate = "Airs %s",
+            upcomingLabel = "Upcoming",
+            context = context
+        )
+
+        val series = card(progress("series", 2, 4))
+        assertEquals("S2 E4", series.cornerLabel)
+        assertEquals(listOf(CardChip("S2 E4")), series.cornerChips(posterCard = true))
+        assertEquals(listOf(CardChip("S2 E4")), series.cornerChips(posterCard = false))
+
+        val movie = card(progress("movie", null, null))
+        assertNull(movie.cornerLabel)
+        assertNull(movie.cornerLabelShort)
+        assertTrue(movie.cornerChips(posterCard = true).isEmpty())
     }
 
     @Test

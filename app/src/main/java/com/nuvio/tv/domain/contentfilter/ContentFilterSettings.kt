@@ -20,6 +20,20 @@ data class ContentFilterSettings(
     @SerialName("previewProfileId") val previewProfileId: Int? = null,
     @SerialName("hiddenTitles") val hiddenTitles: List<HiddenTitle> = emptyList()
 ) {
+    /**
+     * Whether a restore treats these as a limit set on the profile (Spec 220 D12): anything stored but the preview
+     * choice, own packs that are switched off included (a restore could not bring them back).
+     */
+    val isLimit: Boolean get() = copy(previewProfileId = null) != ContentFilterSettings()
+
+    /** Whether these hide anything now: narrower than [isLimit], which also counts what is stored but switched off. */
+    val filtersAnything: Boolean
+        get() = myWords.isNotEmpty() || hiddenTitles.any { it.keys.isNotEmpty() } || enabledPacks.any { id ->
+            // Any other id is taken for a built-in pack's (their list is an asset, not known here).
+            if (!id.startsWith(OwnPack.ID_PREFIX)) true
+            else ownPacks.any { it.id == id && (it.words.isNotEmpty() || it.genreIds.isNotEmpty() || it.genreNames.isNotEmpty() || it.tags.isNotEmpty()) }
+        }
+
     companion object {
         /** The pack id My words match under (what a hit reports). */
         const val MY_WORDS_ID = "my_words"

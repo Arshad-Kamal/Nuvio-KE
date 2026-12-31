@@ -91,7 +91,7 @@ class CatalogRepositoryContentFilterTest {
             healthStore = mockk(relaxed = true),
             wireJson = wireJson,
             activeRatingCap = activeCap,
-            ratingFilter = CatalogRatingFilter(mockk()),
+            ratingFilter = CatalogRatingFilter(mockk(), NO_MDBLIST_AGE),
             contentFilter = CatalogContentFilter(activeFilter, lookup) { clock }
         )
     }
